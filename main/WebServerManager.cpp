@@ -1216,6 +1216,12 @@ bool WebServerManager::validateRequest(httpd_req_t *req, cJSON *currentData, cJS
       return false;
     }
 
+    if (keyStr == "btrLowStatusThreshold" &&
+        (incomingValue->valuedouble < 0 || incomingValue->valuedouble > 100)) {
+      sendJsonError(req, "\"btrLowStatusThreshold\" must be between 0 and 100.");
+      return false;
+    }
+
     // Setup code validation
     if (keyStr == "setupCode") {
       // Type check above already guarantees cJSON_IsString

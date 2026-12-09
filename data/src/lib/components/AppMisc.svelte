@@ -429,10 +429,11 @@
 								{#if miscConfig.proxBatEnabled}
 									<div class="flex items-center justify-between py-2 px-3 bg-base-100 rounded-lg">
 										<div>
-											<p class="text-sm font-medium">Low Battery Threshold (%)</p>
+											<label for="btrLowStatusThreshold" class="block text-sm font-medium">Low Battery Threshold (%)</label>
 											<p class="text-xs text-base-content/60">Report low battery to HomeKit when the level is below this value</p>
 										</div>
 										<input
+											id="btrLowStatusThreshold"
 											type="number"
 											min="0"
 											max="100"

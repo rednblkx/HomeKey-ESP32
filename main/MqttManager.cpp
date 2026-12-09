@@ -443,7 +443,8 @@ void MqttManager::onData(const std::string& topic, const std::string& data) {
         alpaca::serialize(event, event_data);
         AppEventLoop::publish(HK_EVENT, HK_INTERNAL_EVENT, event_data.data(), event_data.size());
     } else if (topic == m_mqttConfig.btrChargingCmdTopic) {
-        uint8_t v; if (!to_u8(data, v) || v > 2) { ESP_LOGW(TAG, "Invalid btrChargingCmdTopic payload: %s", data.c_str()); return; }
+        if (data.size() != 1 || data[0] < '0' || data[0] > '2') { ESP_LOGW(TAG, "Invalid btrChargingCmdTopic payload: %s", data.c_str()); return; }
+        uint8_t v = data[0] - '0';
         EventValueChanged s{
           .name = "btrCharging",
           .oldValue = 0,

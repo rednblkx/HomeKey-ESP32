@@ -225,6 +225,8 @@ void HomeKitLock::begin() {
       if(miscConfig.proxBatEnabled) {
           m_btrLowThreshold = miscConfig.btrLowStatusThreshold;
           new PhysicalLockBatteryService(*this);
+          // level and low status are restored from NVS independently, re-derive the low status
+          updateBatteryStatus(m_batteryLevel->getVal(), m_batteryLevel->getVal() < m_btrLowThreshold);
       }
 
     setupDebugCommands();

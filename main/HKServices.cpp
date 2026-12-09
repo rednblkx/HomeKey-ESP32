@@ -206,7 +206,7 @@ HomeKitLock::PhysicalLockBatteryService::PhysicalLockBatteryService(HomeKitLock&
     ESP_LOGI(HomeKitLock::TAG, "Configuring PhysicalLockBattery");
     bridge.m_statusLowBattery = new Characteristic::StatusLowBattery(0, true);
     bridge.m_batteryLevel = new Characteristic::BatteryLevel(100, true);
-    bridge.m_chargingState = new Characteristic::ChargingState(Characteristic::ChargingState::NOT_CHARGEABLE, true);
+    bridge.m_chargingState = new Characteristic::ChargingState(Characteristic::ChargingState::NOT_CHARGEABLE);
 }
 
 /**

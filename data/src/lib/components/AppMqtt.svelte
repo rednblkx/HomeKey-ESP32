@@ -310,11 +310,11 @@
                 />
               </div>
               <div class="form-control">
-                <!-- svelte-ignore a11y_label_has_associated_control -->
-                <label class="label">
+                <label class="label" for="btrChargingCmdTopic">
                   <span class="label-text text-sm">Battery Charging Topic</span>
                 </label>
                 <input
+                  id="btrChargingCmdTopic"
                   type="text"
                   bind:value={mqttConfig.btrChargingCmdTopic}
                   placeholder="homekey/lock/battery_charging"
