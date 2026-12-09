@@ -334,7 +334,7 @@ void HomeKitLock::setupDebugCommands() {
         return;
       }
       uint8_t level = atoi(static_cast<const char *>(arg + 1));
-      s_instance->m_batteryLevel->setVal(level);
+      s_instance->updateBatteryStatus(level, level < s_instance->m_btrLowThreshold);
     });
 
     new SpanUserCommand('P', "Print Issuers", [](const char* c) {

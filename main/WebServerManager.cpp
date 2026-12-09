@@ -1217,8 +1217,9 @@ bool WebServerManager::validateRequest(httpd_req_t *req, cJSON *currentData, cJS
     }
 
     if (keyStr == "btrLowStatusThreshold" &&
-        (incomingValue->valuedouble < 0 || incomingValue->valuedouble > 100)) {
-      sendJsonError(req, "\"btrLowStatusThreshold\" must be between 0 and 100.");
+        (incomingValue->valuedouble < 0 || incomingValue->valuedouble > 100 ||
+         incomingValue->valuedouble != static_cast<double>(incomingValue->valueint))) {
+      sendJsonError(req, "\"btrLowStatusThreshold\" must be an integer between 0 and 100.");
       return false;
     }
 

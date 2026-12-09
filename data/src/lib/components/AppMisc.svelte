@@ -63,6 +63,12 @@
             delete payload.nfcIrqPin;
             delete payload.nfcVenPin;
           }
+          if ('btrLowStatusThreshold' in payload) {
+            const t = payload.btrLowStatusThreshold ?? -1;
+            if (!Number.isInteger(t) || t < 0 || t > 100) {
+              throw new Error("Low Battery Threshold must be a whole number between 0 and 100");
+            }
+          }
 
           const result = await saveConfig("misc", payload);
           if (result.success) {
