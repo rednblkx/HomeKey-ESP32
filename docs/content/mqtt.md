@@ -34,6 +34,7 @@ Your HomeKey-ESP32 communicates its status and listens for commands on these cor
 | `<CLIENT_ID>/homekit/set_current_state` | **Subscribes** to this topic to set the current state of the lock. Useful for external systems to update the device's perceived state. | `0` (UNLOCKED), `1` (LOCKED), `2` (JAMMED), `3` (UNKNOWN) |
 | `<CLIENT_ID>/homekit/set_target_state` | **Subscribes** to this topic to set the target state of the lock. | To unlock: `0` To lock: `1` |
 | `<CLIENT_ID>/homekit/set_battery_lvl` | **Subscribes** to this topic to set the battery level to be shown in HomeKit. This is used if "Proxy Battery Enabled" is active in the WebUI. | `85` (for 85% battery) |
+| `<CLIENT_ID>/homekit/set_battery_charging` | **Subscribes** to this topic to set the battery charging state to be shown in HomeKit. This is used if "Proxy Battery Enabled" is active in the WebUI. Defaults to `2` until a value is received. | `0` (NOT CHARGING), `1` (CHARGING), `2` (NOT CHARGEABLE) |
 | `<CLIENT_ID>/alt_action` | **Publishes** the status of the Alternate Action. | `1` (sent when the alternate action is triggered) |
 
 > [!NOTE]

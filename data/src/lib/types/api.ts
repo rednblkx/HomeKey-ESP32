@@ -48,6 +48,8 @@ export interface MqttConfig {
   lockTStateCmd: string;
   /** Battery level command topic */
   btrLvlCmdTopic: string;
+  /** Battery charging state command topic */
+  btrChargingCmdTopic: string;
   /** HomeKey alternate action topic */
   hkAltActionTopic: string;
   /** Custom lock state topic */

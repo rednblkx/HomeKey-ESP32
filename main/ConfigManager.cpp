@@ -64,7 +64,7 @@ ConfigManager::ConfigManager() : m_isInitialized(false) {
 #define F(str, s, m, type) { str, #m, uint16_t(OFF(s, m)), FieldType::type }
 
 const ConfigManager::ConfigField ConfigManager::kConfigFields[ConfigManager::kFieldCount] = {
-  // --- mqtt (22) ---
+  // --- mqtt (23) ---
   F("mqtt", mqttConfig_t, mqttBroker, Str),
   F("mqtt", mqttConfig_t, mqttPort, U16),
   F("mqtt", mqttConfig_t, mqttClientId, Str),
@@ -78,6 +78,7 @@ const ConfigManager::ConfigField ConfigManager::kConfigFields[ConfigManager::kFi
   F("mqtt", mqttConfig_t, lockCStateCmd, Str),
   F("mqtt", mqttConfig_t, lockTStateCmd, Str),
   F("mqtt", mqttConfig_t, btrLvlCmdTopic, Str),
+  F("mqtt", mqttConfig_t, btrChargingCmdTopic, Str),
   F("mqtt", mqttConfig_t, hkAltActionTopic, Str),
   F("mqtt", mqttConfig_t, lockCustomStateTopic, Str),
   F("mqtt", mqttConfig_t, lockCustomStateCmd, Str),

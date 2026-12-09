@@ -69,6 +69,8 @@ HomeKitLock::HomeKitLock(std::function<void(int)> &conn_cb, LockManager& lockMan
               } else if(s.name == "btrLowThreshold"){
                   m_btrLowThreshold = s.newValue;
                   if (m_batteryLevel) updateBatteryStatus(m_batteryLevel->getVal(), m_batteryLevel->getVal() < m_btrLowThreshold);
+              } else if(s.name == "btrCharging"){
+                  if (m_chargingState && m_chargingState->getVal() != s.newValue) m_chargingState->setVal(s.newValue);
               }
           }
           break;
