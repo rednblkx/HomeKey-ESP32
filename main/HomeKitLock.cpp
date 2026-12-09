@@ -65,9 +65,10 @@ HomeKitLock::HomeKitLock(std::function<void(int)> &conn_cb, LockManager& lockMan
               EventValueChanged s = alpaca::deserialize<EventValueChanged>(hk_event.data, ec);
               if(ec) { ESP_LOGE(TAG, "Failed to deserialize EventValueChanged event: %s", ec.message().c_str()); return; }
               if(s.name == "btrLevel") {
-                  if (m_statusLowBattery) updateBatteryStatus(s.newValue, m_statusLowBattery->getVal());
+                  updateBatteryStatus(s.newValue, s.newValue < m_btrLowThreshold);
               } else if(s.name == "btrLowThreshold"){
-                  if (m_batteryLevel) updateBatteryStatus(m_batteryLevel->getVal(), s.newValue);
+                  m_btrLowThreshold = s.newValue;
+                  if (m_batteryLevel) updateBatteryStatus(m_batteryLevel->getVal(), m_batteryLevel->getVal() < m_btrLowThreshold);
               }
           }
           break;
@@ -220,6 +221,7 @@ void HomeKitLock::begin() {
           });
       }
       if(miscConfig.proxBatEnabled) {
+          m_btrLowThreshold = miscConfig.btrLowStatusThreshold;
           new PhysicalLockBatteryService(*this);
       }
 

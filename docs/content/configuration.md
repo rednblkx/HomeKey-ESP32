@@ -124,6 +124,7 @@ Configure HomeKit device identity and authentication behavior.
 *   **Always Lock on HomeKey:** Forces the device into a Locked state whenever a valid HomeKey is tapped, regardless of its current lock state.
 *   **Always Unlock on HomeKey:** Forces the device into an Unlocked state whenever a valid HomeKey is tapped, regardless of its current lock state.
 *   **SmartLock Battery Reporting:** Enables battery percentage reporting to HomeKit (configurable via MQTT).
+*   **Low Battery Threshold:** Shown when battery reporting is enabled. HomeKit is told the battery is low when the reported level is below this percentage (default `10`).
 *   **Auth Precompute Cache:** Precomputes authentication credentials for faster HomeKey tap responses (uses slightly higher CPU/RAM).
 *   **HomeKey Finish Color:** Choose your preferred digital pass finish displayed in Apple Wallet (`Tan`, `Gold`, `Silver`, or `Black`).
 
