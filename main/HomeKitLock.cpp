@@ -65,9 +65,12 @@ HomeKitLock::HomeKitLock(std::function<void(int)> &conn_cb, LockManager& lockMan
               EventValueChanged s = alpaca::deserialize<EventValueChanged>(hk_event.data, ec);
               if(ec) { ESP_LOGE(TAG, "Failed to deserialize EventValueChanged event: %s", ec.message().c_str()); return; }
               if(s.name == "btrLevel") {
-                  if (m_statusLowBattery) updateBatteryStatus(s.newValue, m_statusLowBattery->getVal());
+                  updateBatteryStatus(s.newValue, s.newValue < m_btrLowThreshold);
               } else if(s.name == "btrLowThreshold"){
-                  if (m_batteryLevel) updateBatteryStatus(m_batteryLevel->getVal(), s.newValue);
+                  m_btrLowThreshold = s.newValue;
+                  if (m_batteryLevel) updateBatteryStatus(m_batteryLevel->getVal(), m_batteryLevel->getVal() < m_btrLowThreshold);
+              } else if(s.name == "btrCharging"){
+                  if (m_chargingState && m_chargingState->getVal() != s.newValue) m_chargingState->setVal(s.newValue);
               }
           }
           break;
@@ -220,7 +223,10 @@ void HomeKitLock::begin() {
           });
       }
       if(miscConfig.proxBatEnabled) {
+          m_btrLowThreshold = miscConfig.btrLowStatusThreshold;
           new PhysicalLockBatteryService(*this);
+          // level and low status are restored from NVS independently, re-derive the low status
+          updateBatteryStatus(m_batteryLevel->getVal(), m_batteryLevel->getVal() < m_btrLowThreshold);
       }
 
     setupDebugCommands();
@@ -328,7 +334,7 @@ void HomeKitLock::setupDebugCommands() {
         return;
       }
       uint8_t level = atoi(static_cast<const char *>(arg + 1));
-      s_instance->m_batteryLevel->setVal(level);
+      s_instance->updateBatteryStatus(level, level < s_instance->m_btrLowThreshold);
     });
 
     new SpanUserCommand('P', "Print Issuers", [](const char* c) {

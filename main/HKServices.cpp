@@ -198,13 +198,15 @@ boolean HomeKitLock::NFCAccessService::update() {
  * Initializes the bridge's StatusLowBattery and BatteryLevel characteristics and assigns them
  * to the HomeKitLock instance.
  *
- * @param bridge The HomeKitLock instance to configure; its `m_statusLowBattery` is set to 0
- *               and its `m_batteryLevel` is set to 100. 
+ * @param bridge The HomeKitLock instance to configure; its `m_statusLowBattery` is set to 0,
+ *               its `m_batteryLevel` is set to 100 and its `m_chargingState` is set to NOT_CHARGEABLE
+ *               until a charging state is received.
  */
 HomeKitLock::PhysicalLockBatteryService::PhysicalLockBatteryService(HomeKitLock& bridge) {
     ESP_LOGI(HomeKitLock::TAG, "Configuring PhysicalLockBattery");
     bridge.m_statusLowBattery = new Characteristic::StatusLowBattery(0, true);
     bridge.m_batteryLevel = new Characteristic::BatteryLevel(100, true);
+    bridge.m_chargingState = new Characteristic::ChargingState(Characteristic::ChargingState::NOT_CHARGEABLE);
 }
 
 /**

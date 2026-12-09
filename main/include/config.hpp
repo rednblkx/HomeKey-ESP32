@@ -103,10 +103,12 @@ namespace espConfig
       lockCustomStateTopic.append(id).append("/" MQTT_CUSTOM_STATE_TOPIC);
       lockCustomStateCmd.append(id).append("/" MQTT_CUSTOM_STATE_CTRL_TOPIC);
       btrLvlCmdTopic.append(id).append("/" MQTT_PROX_BAT_TOPIC);
+      btrChargingCmdTopic.append(id).append("/" MQTT_PROX_BAT_CHARGING_TOPIC);
       hkAltActionTopic.append(id).append("/" MQTT_HK_ALT_ACTION_TOPIC);
       for (std::string* s : {&lwtTopic, &hkTopic, &lockStateTopic, &lockStateCmd,
                              &lockCStateCmd, &lockTStateCmd, &lockCustomStateTopic,
-                             &lockCustomStateCmd, &btrLvlCmdTopic, &hkAltActionTopic}) {
+                             &lockCustomStateCmd, &btrLvlCmdTopic, &btrChargingCmdTopic,
+                             &hkAltActionTopic}) {
         s->shrink_to_fit();
       }
     };
@@ -124,6 +126,7 @@ namespace espConfig
     std::string lockCStateCmd;
     std::string lockTStateCmd;
     std::string btrLvlCmdTopic;
+    std::string btrChargingCmdTopic;
     std::string hkAltActionTopic;
     /* MQTT Custom State */
     std::string lockCustomStateTopic;

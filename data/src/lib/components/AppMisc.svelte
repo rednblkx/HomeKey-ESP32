@@ -63,6 +63,17 @@
             delete payload.nfcIrqPin;
             delete payload.nfcVenPin;
           }
+          if ('btrLowStatusThreshold' in payload) {
+            const t = payload.btrLowStatusThreshold ?? -1;
+            if (!Number.isInteger(t) || t < 0 || t > 100) {
+              if (!current.proxBatEnabled) {
+                // field is hidden, drop the invalid edit instead of blocking the save
+                delete payload.btrLowStatusThreshold;
+              } else {
+                throw new Error("Low Battery Threshold must be a whole number between 0 and 100");
+              }
+            }
+          }
 
           const result = await saveConfig("misc", payload);
           if (result.success) {
@@ -73,7 +84,7 @@
       } catch (e) {
           const message = e instanceof Error ? e.message : String(e);
           error = message;
-          alert(`Error saving config: {message}`);
+          alert(`Error saving config: ${message}`);
       }
   };
 
@@ -426,6 +437,22 @@
 										class="toggle toggle-primary toggle-sm"
 									/>
 								</div>
+								{#if miscConfig.proxBatEnabled}
+									<div class="flex items-center justify-between py-2 px-3 bg-base-100 rounded-lg">
+										<div>
+											<label for="btrLowStatusThreshold" class="block text-sm font-medium">Low Battery Threshold (%)</label>
+											<p class="text-xs text-base-content/60">Report low battery to HomeKit when the level is below this value</p>
+										</div>
+										<input
+											id="btrLowStatusThreshold"
+											type="number"
+											min="0"
+											max="100"
+											bind:value={miscConfig.btrLowStatusThreshold}
+											class="input input-sm input-bordered w-20"
+										/>
+									</div>
+								{/if}
 								<div class="flex items-center justify-between py-2 px-3 bg-base-100 rounded-lg">
 									<div>
 										<p class="text-sm font-medium">Auth Precompute Cache</p>

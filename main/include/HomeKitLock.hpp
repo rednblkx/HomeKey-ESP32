@@ -44,8 +44,10 @@ public:
 private:
     SpanCharacteristic* m_lockCurrentState;
     SpanCharacteristic* m_lockTargetState;
-    SpanCharacteristic* m_statusLowBattery;
-    SpanCharacteristic* m_batteryLevel;
+    SpanCharacteristic* m_statusLowBattery = nullptr;
+    SpanCharacteristic* m_batteryLevel = nullptr;
+    SpanCharacteristic* m_chargingState = nullptr;
+    uint8_t m_btrLowThreshold = 0;
 
     LockManager& m_lockManager;
     ConfigManager& m_configManager;

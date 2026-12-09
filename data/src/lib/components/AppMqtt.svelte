@@ -309,6 +309,19 @@
                   required
                 />
               </div>
+              <div class="form-control">
+                <label class="label" for="btrChargingCmdTopic">
+                  <span class="label-text text-sm">Battery Charging Topic</span>
+                </label>
+                <input
+                  id="btrChargingCmdTopic"
+                  type="text"
+                  bind:value={mqttConfig.btrChargingCmdTopic}
+                  placeholder="homekey/lock/battery_charging"
+                  class="input input-sm input-bordered w-full"
+                  required
+                />
+              </div>
               <div class="form-control md:col-span-2">
                 <!-- svelte-ignore a11y_label_has_associated_control -->
                 <label class="label">

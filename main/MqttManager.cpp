@@ -341,6 +341,8 @@ void MqttManager::onConnected() {
     if (ret < 0) ESP_LOGW(TAG, "Failed to subscribe to lockTStateCmd");
     ret = esp_mqtt_client_subscribe(m_client, m_mqttConfig.btrLvlCmdTopic.c_str(), 0);
     if (ret < 0) ESP_LOGW(TAG, "Failed to subscribe to btrLvlCmdTopic");
+    ret = esp_mqtt_client_subscribe(m_client, m_mqttConfig.btrChargingCmdTopic.c_str(), 0);
+    if (ret < 0) ESP_LOGW(TAG, "Failed to subscribe to btrChargingCmdTopic");
     if (m_mqttConfig.lockEnableCustomState) {
         ret = esp_mqtt_client_subscribe(m_client, m_mqttConfig.lockCustomStateCmd.c_str(), 0);
         if (ret < 0) ESP_LOGW(TAG, "Failed to subscribe to lockCustomStateCmd");
@@ -431,6 +433,20 @@ void MqttManager::onData(const std::string& topic, const std::string& data) {
         uint8_t v; if (!to_u8(data, v)) { ESP_LOGW(TAG, "Invalid btrLvlCmdTopic payload: %s", data.c_str()); return; }
         EventValueChanged s{
           .name = "btrLevel",
+          .oldValue = 0,
+          .newValue = v,
+        };
+        std::vector<uint8_t> d;
+        alpaca::serialize(s, d);
+        HomekitEvent event{.type = HomekitEventType::BTR_PROP_CHANGED, .data = d};
+        std::vector<uint8_t> event_data;
+        alpaca::serialize(event, event_data);
+        AppEventLoop::publish(HK_EVENT, HK_INTERNAL_EVENT, event_data.data(), event_data.size());
+    } else if (topic == m_mqttConfig.btrChargingCmdTopic) {
+        if (data.size() != 1 || data[0] < '0' || data[0] > '2') { ESP_LOGW(TAG, "Invalid btrChargingCmdTopic payload: %s", data.c_str()); return; }
+        uint8_t v = data[0] - '0';
+        EventValueChanged s{
+          .name = "btrCharging",
           .oldValue = 0,
           .newValue = v,
         };
