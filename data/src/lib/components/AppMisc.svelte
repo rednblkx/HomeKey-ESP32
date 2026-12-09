@@ -79,7 +79,7 @@
       } catch (e) {
           const message = e instanceof Error ? e.message : String(e);
           error = message;
-          alert(`Error saving config: {message}`);
+          alert(`Error saving config: ${message}`);
       }
   };
 
