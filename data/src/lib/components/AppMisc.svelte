@@ -66,7 +66,12 @@
           if ('btrLowStatusThreshold' in payload) {
             const t = payload.btrLowStatusThreshold ?? -1;
             if (!Number.isInteger(t) || t < 0 || t > 100) {
-              throw new Error("Low Battery Threshold must be a whole number between 0 and 100");
+              if (!current.proxBatEnabled) {
+                // field is hidden, drop the invalid edit instead of blocking the save
+                delete payload.btrLowStatusThreshold;
+              } else {
+                throw new Error("Low Battery Threshold must be a whole number between 0 and 100");
+              }
             }
           }
 
