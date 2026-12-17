@@ -123,6 +123,21 @@ bool MqttManager::begin(std::string deviceID) {
           break;
       }
     });
+    // Who opened the door: published to "<hkTopic>/person" (fingerprint, tag, Home Key).
+    m_people_event = AppEventLoop::subscribe(PEOPLE_EVENT, PERSON_ACCESS, [&](const uint8_t* data, size_t size){
+      if(size == 0 || data == nullptr) return;
+      std::span<const uint8_t> payload(data, size);
+      std::error_code ec;
+      EventPersonAccess e = alpaca::deserialize<EventPersonAccess>(payload, ec);
+      if(ec) { ESP_LOGE(TAG, "Failed to deserialize person event: %s", ec.message().c_str()); return; }
+      std::string json = JsonBuilder::object()
+          .addString("person", e.person)
+          .addString("method", e.method)
+          .addString("label", e.label)
+          .addBool("allowed", e.allowed)
+          .toStringUnformatted();
+      publish(m_mqttConfig.hkTopic + "/person", json);
+    });
     this->deviceID = deviceID;
 
     esp_mqtt_client_config_t mqtt_cfg = {};

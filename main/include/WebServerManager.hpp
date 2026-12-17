@@ -134,6 +134,8 @@ private:
   static esp_err_t handleClearConfig(httpd_req_t *req);
   static esp_err_t handleSaveConfig(httpd_req_t *req);
   static esp_err_t handleReboot(httpd_req_t *req);
+  static esp_err_t handlePeopleGet(httpd_req_t *req);
+  static esp_err_t handlePeopleAction(httpd_req_t *req);
   static esp_err_t handleHKReset(httpd_req_t *req);
   static esp_err_t handleWifiReset(httpd_req_t *req);
   static esp_err_t handleStartConfigAP(httpd_req_t *req);

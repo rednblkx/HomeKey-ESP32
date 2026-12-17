@@ -135,6 +135,10 @@ const ConfigManager::ConfigField ConfigManager::kConfigFields[ConfigManager::kFi
   F("misc", misc_config_t, keypadMinCodeLength, U8),
   F("misc", misc_config_t, keypadMaxCodeLength, U8),
   F("misc", misc_config_t, keypadMaxCodes, U8),
+  F("misc", misc_config_t, fingerprintEnabled, Bool),
+  F("misc", misc_config_t, fingerprintTxPin, U8),
+  F("misc", misc_config_t, fingerprintRxPin, U8),
+  F("misc", misc_config_t, fingerprintEnrollPin, U8),
   // --- actions (30) ---
   F("actions", actions_config_t, nfcNeopixelPin, U8),
   F("actions", actions_config_t, neoPixelType, U8),

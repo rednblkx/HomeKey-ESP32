@@ -1,4 +1,5 @@
 #include "NfcManager.hpp"
+#include "PeopleManager.hpp"
 #include "ReaderDataManager.hpp"
 #include "ddk/homekey/ProfileFactory.h"
 #include "ddk/session/AuthOutcome.h"
@@ -412,7 +413,10 @@ void NfcManager::handleHomeKeyAuth(const std::vector<uint8_t>& select_response) 
         const ddk::AuthOutcome& authResult,
         const std::vector<uint8_t>& readerId
     ) {
-        if (authResult.state != ddk::FlowState::Failed) {
+        PeopleManager* people = PeopleManager::instance();
+        const bool permitted = authResult.state != ddk::FlowState::Failed &&
+                               (!people || people->allowHomeKeyTap(authResult.endpoint->id));
+        if (permitted) {
             ESP_LOGI(TAG, "HomeKey authentication successful!");
             EventHKTap s{.status = true, .issuerId = authResult.issuer->id, .endpointId = authResult.endpoint->id, .readerId = readerId };
             std::vector<uint8_t> d;
@@ -422,7 +426,7 @@ void NfcManager::handleHomeKeyAuth(const std::vector<uint8_t>& select_response) 
             alpaca::serialize(event, event_data);
             AppEventLoop::publish(NFC_EVENT, NFC_TAP_EVENT, event_data.data(), event_data.size());
         } else {
-            ESP_LOGW(TAG, "HomeKey authentication failed.");
+            ESP_LOGW(TAG, "HomeKey authentication failed or the device is not assigned to a person.");
             EventHKTap s{.status = false, .issuerId = {}, .endpointId = {}, .readerId = {} };
             std::vector<uint8_t> d;
             alpaca::serialize(s, d);
