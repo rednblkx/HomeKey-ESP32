@@ -40,8 +40,8 @@ Groups credentials by person: each person has named fingers, NFC tags and Home K
 - Optional bay (rails and stops) for a Seeed XIAO ESP32-C3 Bluetooth proxy left of the sensor.
 - Dimensions of the R503 and the Olimex height are assumptions: measure your parts before printing.
 
-## Partition table (`with_ota.csv`)
-The original web partition (128 KB) is full to the last block, so the extra UI page does not fit. This fork changes `with_ota.csv`: both app slots 0x1D0000 (the app is 0x1BDCF0, about 4% free) and the web partition 0x40000. The partition table cannot be changed over OTA: flash once over USB (`idf.py flash`) before using OTA again.
+## Web partition size
+The 128 KB web partition (`with_ota.csv`, unchanged) is nearly full: littlefs needs whole 4 KB blocks. With the extra page the zlib output is one block too big. `data/scripts/zopfli.mjs` runs after `vite build` and repacks the `.gz` files with Zopfli (about 4% smaller, same content and features). Install the CLI once (`brew install zopfli` or `apt install zopfli`); without it the build prints a note and the image may not fit (`LFS_ERR_NOSPC`).
 
 ## Build
 `idf.py build` (ESP-IDF >= 5.5). Host tests: `cd test_host && c++ -std=c++20 -I../main/include grow_test.cpp -o grow_test && ./grow_test` (same for `people_test.cpp`).
