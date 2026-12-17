@@ -10,6 +10,7 @@
 #include "app_events.hpp"
 #include "EthernetDriver.hpp"
 #include "fmt/ranges.h"
+#include "PeopleManager.hpp"
 #include "WebServerManager.hpp"
 #include "ConfigManager.hpp"
 #include "automation/AutomationRegistry.hpp"
@@ -269,7 +270,7 @@ void WebServerManager::begin() {
   bool isHttpsActive = !isApMode && shouldEnableHttps();
 
   httpd_ssl_config_t ssl_config = HTTPD_SSL_CONFIG_DEFAULT();
-  ssl_config.httpd.max_uri_handlers = 22;
+  ssl_config.httpd.max_uri_handlers = 26;
   ssl_config.httpd.max_open_sockets = 4;
   ssl_config.httpd.stack_size = 8192;
   ssl_config.httpd.uri_match_fn = httpd_uri_match_wildcard;
@@ -500,6 +501,8 @@ void WebServerManager::setupRoutes() {
 
       // Action endpoints
       {"/reboot_device", HTTP_POST, handleReboot, this},
+      {"/people", HTTP_GET, handlePeopleGet, this},
+      {"/people", HTTP_POST, handlePeopleAction, this},
       {"/reset_hk_pair", HTTP_GET, handleHKReset, this},
       {"/reset_wifi_cred", HTTP_GET, handleWifiReset, this},
       {"/start_config_ap", HTTP_GET, handleStartConfigAP, this},
@@ -1413,6 +1416,50 @@ esp_err_t WebServerManager::handleClearConfig(httpd_req_t *req) {
 // ============================================================================
 // Action Handlers
 // ============================================================================
+
+// People (fingers / NFC tags / Home Key grouped by person).
+// Reading is always allowed after basicAuth; changing requires web auth to be enabled,
+// otherwise anybody on the network could add a fingerprint = a key to the door.
+esp_err_t WebServerManager::handlePeopleGet(httpd_req_t *req) {
+  WebServerManager *instance = getInstance(req);
+  if (instance && !instance->basicAuth(req)) return sendAuthFailure(req);
+  PeopleManager *pm = PeopleManager::instance();
+  if (!pm) return sendJsonError(req, "Personenverwaltung nicht aktiv", "503 Service Unavailable");
+  const bool canModify = instance->m_configManager.getConfig<espConfig::misc_config_t>().webAuthEnabled;
+  const std::string out = pm->listJson(canModify);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  return httpd_resp_send(req, out.c_str(), out.size());
+}
+
+esp_err_t WebServerManager::handlePeopleAction(httpd_req_t *req) {
+  WebServerManager *instance = getInstance(req);
+  if (instance && !instance->basicAuth(req)) return sendAuthFailure(req);
+  if (!instance->m_configManager.getConfig<espConfig::misc_config_t>().webAuthEnabled) {
+    return sendJsonError(req, "Aendern nur mit aktivierter Web-Anmeldung (Einstellungen > Misc)", "403 Forbidden");
+  }
+  PeopleManager *pm = PeopleManager::instance();
+  if (!pm) return sendJsonError(req, "Personenverwaltung nicht aktiv", "503 Service Unavailable");
+  if (req->content_len == 0 || req->content_len > 1024) return sendJsonError(req, "Ungueltige Anfragegroesse", "400 Bad Request");
+  char buf[1025];
+  size_t got = 0;
+  while (got < req->content_len) {
+    int r = httpd_req_recv(req, buf + got, req->content_len - got);
+    if (r <= 0) return sendJsonError(req, "Lesefehler", "400 Bad Request");
+    got += r;
+  }
+  buf[got] = '\0';
+  JsonGuard body(cJSON_Parse(buf));
+  if (!body) return sendJsonError(req, "Kein gueltiges JSON", "400 Bad Request");
+  std::string error;
+  if (!pm->handleAction(body.get(), error)) {
+    return sendJsonError(req, error.empty() ? "Fehlgeschlagen" : error, "400 Bad Request");
+  }
+  const std::string out = pm->listJson(true);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  return httpd_resp_send(req, out.c_str(), out.size());
+}
 
 esp_err_t WebServerManager::handleReboot(httpd_req_t *req) {
   WebServerManager *instance = getInstance(req);

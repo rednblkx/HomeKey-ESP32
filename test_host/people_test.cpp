@@ -1,0 +1,88 @@
+// Build: c++ -std=c++20 -Wall -Wextra -I../main/include people_test.cpp -o people_test && ./people_test
+#include "PeopleModel.hpp"
+#include <cstdio>
+#include <cstdlib>
+using namespace people;
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { std::printf("FAIL line %d: %s\n", __LINE__, #c); ++failures; } } while (0)
+
+int main() {
+  Model m;
+  uint16_t stefan = 0, gast = 0;
+  CHECK(m.addPerson("  Stefan  ", &stefan).empty());
+  CHECK(m.find(stefan)->name == "Stefan");
+  CHECK(!m.addPerson("").empty());
+  CHECK(!m.addPerson("   ").empty());
+  CHECK(!m.addPerson(std::string(32, 'x')).empty());
+  CHECK(m.addPerson(std::string(31, 'x')).empty());
+  CHECK(!m.addPerson("a\nb").empty());
+  CHECK(m.addPerson("Gast", &gast).empty());
+  CHECK(gast != stefan);
+
+  // credentials
+  CHECK(m.addCredential(stefan, CredType::Finger, "3", "rechter Zeigefinger", true).empty());
+  CHECK(m.addCredential(stefan, CredType::Tag, "04:a1:B2:c3", "blauer Chip", false).empty());
+  CHECK(m.find(stefan)->creds[1].id == "04A1B2C3");
+  CHECK(!m.addCredential(gast, CredType::Finger, "3", "x", true).empty());          // duplicate across people
+  CHECK(!m.addCredential(gast, CredType::Finger, "256", "x", true).empty());        // slot out of range
+  CHECK(!m.addCredential(gast, CredType::Finger, "abc", "x", true).empty());
+  CHECK(!m.addCredential(gast, CredType::Tag, "ABC", "x", true).empty());          // odd hex length
+  CHECK(!m.addCredential(gast, CredType::Tag, "ZZ", "x", true).empty());
+  CHECK(!m.addCredential(999, CredType::Finger, "7", "x", true).empty());          // unknown person
+  CHECK(m.addCredential(gast, CredType::Finger, "7", "", true).empty());           // empty label -> "Neu"
+  CHECK(m.find(gast)->creds[0].label == "Neu");
+
+  // access decisions
+  CHECK(m.decide(CredType::Finger, "3") == Access::Allowed);
+  CHECK(m.decide(CredType::Tag, "04A1B2C3") == Access::Blocked);                   // canUnlock=false
+  CHECK(m.decide(CredType::Finger, "99") == Access::Unknown);
+  CHECK(m.updateCredential(CredType::Tag, "04a1b2c3", std::nullopt, true).empty());
+  CHECK(m.decide(CredType::Tag, "04A1B2C3") == Access::Allowed);
+  CHECK(m.setEnabled(stefan, false).empty());
+  CHECK(m.decide(CredType::Finger, "3") == Access::Blocked);                       // person disabled
+  CHECK(m.decide(CredType::Finger, "7") == Access::Allowed);                       // other person unaffected
+  CHECK(m.setEnabled(stefan, true).empty());
+
+  // serialization with nasty characters
+  CHECK(m.renamePerson(gast, "Gast|Eins\\Zwei").empty());
+  CHECK(m.updateCredential(CredType::Finger, "7", std::string("a|b\\c"), std::nullopt).empty());
+  Model m2;
+  CHECK(m2.parse(m.serialize()));
+  CHECK(m2.serialize() == m.serialize());
+  CHECK(m2.find(gast)->name == "Gast|Eins\\Zwei");
+  CHECK(m2.find(gast)->creds[0].label == "a|b\\c");
+  CHECK(m2.decide(CredType::Finger, "3") == Access::Allowed);
+
+  // corrupt data must not crash and must leave the model empty
+  const char* bad[] = {"garbage", "V2\n", "V1\nP|0|1|x\n", "V1\nP|1|1|x\nP|1|1|y\n", "V1\nC|0|1|3|x\n", "V1\nP|1|1\n", "V1\nP|1|1|x\nC|9|1|3|x\n"};
+  for (auto b : bad) { Model t; CHECK(!t.parse(b)); CHECK(t.all().empty()); }
+  { Model t; CHECK(t.parse("")); }
+
+  // pruning fingers that vanished from the sensor
+  CHECK(m.pruneFingers({7}) == 1);
+  CHECK(m.decide(CredType::Finger, "3") == Access::Unknown);
+  CHECK(m.decide(CredType::Finger, "7") == Access::Allowed);
+  CHECK(m.decide(CredType::Tag, "04A1B2C3") == Access::Allowed);                   // tags untouched
+
+  // removing a person returns its credentials, ids are reusable afterwards
+  std::vector<Credential> gone;
+  CHECK(m.removePerson(gast, &gone).empty());
+  CHECK(gone.size() == 1 && gone[0].id == "7");
+  CHECK(m.decide(CredType::Finger, "7") == Access::Unknown);
+  CHECK(!m.removePerson(gast).empty());
+  CHECK(m.removeCredential(CredType::Tag, "04A1B2C3").empty());
+  CHECK(!m.removeCredential(CredType::Tag, "04A1B2C3").empty());
+
+  // limits
+  Model big;
+  for (size_t i = 0; i < Model::MAX_PEOPLE; ++i) CHECK(big.addPerson("p" + std::to_string(i)).empty());
+  CHECK(!big.addPerson("zu viel").empty());
+  uint16_t pid = big.all()[0].pid;
+  for (size_t i = 0; i < Model::MAX_CREDS_PER_PERSON; ++i) CHECK(big.addCredential(pid, CredType::Finger, std::to_string(i), "f", true).empty());
+  CHECK(!big.addCredential(pid, CredType::Finger, "200", "f", true).empty());
+
+  // hex helper
+  CHECK(Model::toHex({0x04, 0xA1, 0x0F}) == "04A10F");
+  std::printf(failures ? "%d FAILURES\n" : "all tests passed\n", failures);
+  return failures ? 1 : 0;
+}

@@ -4,6 +4,8 @@
 #include <memory>
 #include "AccessCodeManager.hpp"
 #include "KeypadManager.hpp"
+#include "FingerprintManager.hpp"
+#include "PeopleManager.hpp"
 
 namespace Service
 {
@@ -53,11 +55,15 @@ private:
 
     std::unique_ptr<AccessCodeManager> m_accessCodeManager;
     std::unique_ptr<KeypadManager> m_keypad;
+    std::unique_ptr<FingerprintManager> m_fingerprint;
+  std::unique_ptr<PeopleManager> m_people;
+  void unlockFor(const char* why);
 
     std::function<void(int)> &conn_cb;
 
     void initializeETH();
     void initKeypad();
+    void initFingerprint();
 
     static void connectionEstablished(int status);
     static void apStarted();
@@ -70,6 +76,7 @@ private:
     AppEventLoop::SubscriptionHandle m_lock_state_changed;
     AppEventLoop::SubscriptionHandle m_hk_event;
     AppEventLoop::SubscriptionHandle m_keypad_event;
+    AppEventLoop::SubscriptionHandle m_fingerprint_event;
 
     struct NFCAIS : Service::AccessoryInformation {
       NFCAIS(const espConfig::misc_config_t& config);

@@ -17,6 +17,7 @@
 #include "ReaderDataManager.hpp"
 #include "AccessCodeManager.hpp"
 #include "KeypadManager.hpp"
+#include "FingerprintManager.hpp"
 #include "esp_mac.h"
 #include "hal/spi_types.h"
 #include "utils.hpp"
@@ -130,6 +131,71 @@ void HomeKitLock::initKeypad() {
 }
 
 /**
+ * @brief Start the fingerprint reader (if enabled) and unlock on a matching finger.
+ *
+ * Matching runs on the sensor. A match is published as FINGERPRINT_MATCHED and then
+ * handled exactly like an accepted keypad code: the lock target state becomes UNLOCKED.
+ */
+/** Requests UNLOCKED the same way an accepted keypad code does. */
+void HomeKitLock::unlockFor(const char* why) {
+    ESP_LOGI(TAG, "Unlocking (%s).", why);
+    EventLockState ls{
+      .currentState = static_cast<uint8_t>(m_lockManager.getTargetState()),
+      .targetState = static_cast<uint8_t>(LockManager::lockStates::UNLOCKED),
+      .source = LockManager::HOMEKIT
+    };
+    std::vector<uint8_t> d;
+    alpaca::serialize(ls, d);
+    AppEventLoop::publish(LOCK_EVENT, LOCK_TARGET_STATE_CHANGED, d.data(), d.size());
+}
+
+void HomeKitLock::initFingerprint() {
+    const auto& miscConfig = m_configManager.getConfig<espConfig::misc_config_t>();
+    // The people registry also serves NFC tags, so it exists even without a fingerprint sensor.
+    m_people = std::make_unique<PeopleManager>();
+    m_people->begin();
+    m_people->registerUnlockCallback([this](const std::string& person, const char* method) {
+        unlockFor(method);
+        ESP_LOGI(TAG, "Access by '%s' via %s.", person.c_str(), method);
+    });
+    if (!miscConfig.fingerprintEnabled) {
+        return;
+    }
+    m_fingerprint = std::make_unique<FingerprintManager>();
+    m_people->attachFingerprint(m_fingerprint.get());
+    m_fingerprint_event = AppEventLoop::subscribe(FINGERPRINT_EVENT, FINGERPRINT_MATCHED, [&](const uint8_t* data, size_t size){
+        if(size == 0 || data == nullptr) return;
+        std::span<const uint8_t> payload(data, size);
+        std::error_code ec;
+        EventFingerprint f = alpaca::deserialize<EventFingerprint>(payload, ec);
+        if(ec) { ESP_LOGE(TAG, "Failed to deserialize fingerprint event: %s", ec.message().c_str()); return; }
+        std::string who;
+        if (m_people && !m_people->authorizeFinger(f.id, who)) return;   // person disabled or finger blocked
+        ESP_LOGI(TAG, "Fingerprint %u accepted%s%s.", f.id, who.empty() ? "" : " for ", who.c_str());
+        unlockFor("fingerprint");
+    });
+    m_fingerprint->registerMatchCallback([](uint16_t id, uint16_t score){
+        EventFingerprint f{.id = id, .score = score};
+        std::vector<uint8_t> d;
+        alpaca::serialize(f, d);
+        AppEventLoop::publish(FINGERPRINT_EVENT, FINGERPRINT_MATCHED, d.data(), d.size());
+    });
+    m_fingerprint->registerNoMatchCallback([](){
+        AppEventLoop::publish(FINGERPRINT_EVENT, FINGERPRINT_NO_MATCH, nullptr, 0);
+    });
+    m_fingerprint->registerEnrolledCallback([](uint16_t id){
+        EventFingerprint f{.id = id, .score = 0};
+        std::vector<uint8_t> d;
+        alpaca::serialize(f, d);
+        AppEventLoop::publish(FINGERPRINT_EVENT, FINGERPRINT_ENROLLED, d.data(), d.size());
+    });
+    if (!m_fingerprint->begin(miscConfig)) {
+        ESP_LOGE(TAG, "Failed to initialize fingerprint reader.");
+        m_fingerprint.reset();
+    }
+}
+
+/**
  * @brief Initializes the Ethernet subsystem according to saved configuration.
  *
  * Delegates to EthernetDriver::start(), which owns the ethernet event handler,
@@ -147,6 +213,7 @@ void HomeKitLock::initializeETH() {
  */
 void HomeKitLock::begin() {
     initKeypad();
+    initFingerprint();
     m_lock_state_changed = AppEventLoop::subscribe(LOCK_EVENT, LOCK_STATE_CHANGED, [&](const uint8_t* data, size_t size){
         if(size == 0 || data == nullptr) return;
         std::span<const uint8_t> payload(data, size);
