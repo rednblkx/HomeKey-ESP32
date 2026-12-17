@@ -2,209 +2,133 @@
 	import { onMount, onDestroy } from 'svelte';
 	import { notifications } from '$lib/stores/notifications.svelte.js';
 
-	type Cred = { type: 'finger' | 'tag' | 'homekey'; id: string; label: string; canUnlock: boolean };
-	type Person = { pid: number; name: string; enabled: boolean; credentials: Cred[] };
-	type State = {
+	type C = { type: string; id: string; label: string; canUnlock: boolean };
+	type P = { pid: number; name: string; enabled: boolean; credentials: C[] };
+	type S = {
 		canModify: boolean;
 		fingerprintAvailable: boolean;
 		fingerprint: { state: string; message: string; slot: number };
-		learn: { mode: string; pid: number; secondsLeft: number; result: string };
-		people: Person[];
+		learn: { mode: string; secondsLeft: number; result: string };
+		people: P[];
 	};
 
-	let data = $state<State | null>(null);
-	let newName = $state('');
-	let timer: ReturnType<typeof setInterval>;
-
-	const typeLabel = { finger: 'Finger', tag: 'NFC-Tag', homekey: 'Home Key' } as const;
+	let d = $state<S | null>(null);
+	let name = $state('');
+	let t: ReturnType<typeof setInterval>;
+	const T: Record<string, string> = { finger: 'Finger', tag: 'NFC', homekey: 'Home Key' };
 
 	async function load() {
 		try {
-			const res = await fetch('/people');
-			const j = await res.json();
-			if (j.success) data = j as State;
-		} catch {
-			/* device busy, try again on next tick */
-		}
+			const j = await (await fetch('/people')).json();
+			if (j.success) d = j;
+		} catch {}
 	}
-
-	async function act(body: Record<string, unknown>) {
+	async function act(b: Record<string, unknown>) {
 		try {
-			const res = await fetch('/people', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify(body)
-			});
-			const j = await res.json();
-			if (!res.ok || j.success === false) {
-				notifications.addError(j.error ?? 'Fehlgeschlagen');
-				return;
-			}
-			data = j as State;
+			const r = await fetch('/people', { method: 'POST', body: JSON.stringify(b) });
+			const j = await r.json();
+			if (!r.ok || j.success === false) return notifications.addError(j.error ?? 'Fehler');
+			d = j;
 		} catch (e) {
-			notifications.addError(e instanceof Error ? e.message : 'Fehler');
+			notifications.addError(String(e));
 		}
 	}
-
-	function ask(text: string, def = ''): string | null {
-		const v = prompt(text, def);
-		return v === null || v.trim() === '' ? null : v.trim();
+	function ask(q: string, v = '') {
+		const s = prompt(q, v)?.trim();
+		return s || null;
 	}
-
-	function addPerson() {
-		if (!newName.trim()) return;
-		act({ action: 'add_person', name: newName.trim() });
-		newName = '';
-	}
-	function rename(p: Person) {
-		const n = ask('Neuer Name', p.name);
+	function ren(p: P) {
+		const n = ask('Name', p.name);
 		if (n) act({ action: 'rename_person', pid: p.pid, name: n });
 	}
-	function removePerson(p: Person) {
-		const fingers = p.credentials.filter((c) => c.type === 'finger').length;
-		const extra = fingers ? ` Seine ${fingers} Finger werden auch aus dem Sensor geloescht.` : '';
-		if (confirm(`"${p.name}" wirklich loeschen?${extra}`)) act({ action: 'delete_person', pid: p.pid });
+	function del(p: P) {
+		if (confirm(`"${p.name}" löschen? Finger werden im Sensor gelöscht.`)) act({ action: 'delete_person', pid: p.pid });
 	}
-	function learnFinger(p: Person) {
-		const l = ask('Name des Fingers', 'rechter Zeigefinger');
-		if (l) act({ action: 'learn_finger', pid: p.pid, label: l });
+	function learn(p: P, a: string, def: string) {
+		const l = ask('Name', def);
+		if (l) act({ action: a, pid: p.pid, label: l });
 	}
-	function learnTag(p: Person) {
-		const l = ask('Name des Tags', 'Schluesselanhaenger');
-		if (l) act({ action: 'learn_tag', pid: p.pid, label: l });
-	}
-	function learnHomeKey(p: Person) {
-		const l = ask('Name des Geraets', 'iPhone');
-		if (l) act({ action: 'learn_homekey', pid: p.pid, label: l });
-	}
-	function renameCred(c: Cred) {
-		const l = ask('Neuer Name', c.label);
+	function rc(c: C) {
+		const l = ask('Name', c.label);
 		if (l) act({ action: 'rename_credential', type: c.type, id: c.id, label: l });
 	}
-	function removeCred(c: Cred) {
-		if (confirm(`"${c.label}" wirklich loeschen?`)) act({ action: 'delete_credential', type: c.type, id: c.id });
+	function mv(c: C) {
+		const n = ask('Person: ' + d!.people.map((p) => p.name).join(', '))?.toLowerCase();
+		const p = d!.people.find((p) => p.name.toLowerCase() === n);
+		if (p) act({ action: 'move_credential', type: c.type, id: c.id, pid: p.pid });
+	}
+	function rm(c: C) {
+		if (confirm(`"${c.label}" löschen?`)) act({ action: 'delete_credential', type: c.type, id: c.id });
 	}
 
-	const enrolling = $derived(
-		data !== null && ['wait1', 'lift', 'wait2', 'saving'].includes(data.fingerprint.state)
-	);
-
+	const busy = $derived(!!d && ['wait1', 'lift', 'wait2', 'saving'].includes(d.fingerprint.state));
 	onMount(() => {
 		load();
-		timer = setInterval(load, 1000);
+		t = setInterval(load, 1000);
 	});
-	onDestroy(() => clearInterval(timer));
+	onDestroy(() => clearInterval(t));
 </script>
 
-<div class="max-w-3xl mx-auto p-4 space-y-4">
+<div class="max-w-3xl mx-auto p-4 space-y-3">
 	<h1 class="text-2xl font-bold">Personen</h1>
-
-	{#if !data}
-		<p>Lade ...</p>
+	{#if !d}
+		<p>…</p>
 	{:else}
-		{#if !data.canModify}
-			<div class="alert alert-warning">
-				Nur Ansicht. Zum Anlernen und Loeschen muss unter Misc die Web-Anmeldung aktiviert sein, sonst
-				koennte jeder im Netz einen Finger als Schluessel hinzufuegen.
-			</div>
+		{#if !d.canModify}
+			<div class="alert alert-warning">Nur Ansicht: Zum Ändern die Web-Anmeldung aktivieren (Misc).</div>
 		{/if}
-
-		{#if enrolling}
-			<div class="alert alert-info">
-				<span><b>Finger anlernen:</b> {data.fingerprint.message}</span>
-			</div>
-		{:else if data.fingerprint.state === 'done'}
-			<div class="alert alert-success">Finger gespeichert (Platz {data.fingerprint.slot}).</div>
-		{:else if data.fingerprint.state === 'failed'}
-			<div class="alert alert-error">Anlernen fehlgeschlagen: {data.fingerprint.message}</div>
+		{#if busy}
+			<div class="alert alert-info">{d.fingerprint.message}</div>
+		{:else if d.fingerprint.state === 'failed'}
+			<div class="alert alert-error">{d.fingerprint.message}</div>
 		{/if}
-
-		{#if data.learn.mode !== 'none'}
-			<div class="alert alert-info flex justify-between">
-				<span>
-					Bitte jetzt {data.learn.mode === 'tag' ? 'den NFC-Tag' : 'das iPhone mit Home Key'} an den Leser
-					halten ({data.learn.secondsLeft} s)
-				</span>
+		{#if d.learn.mode !== 'none'}
+			<div class="alert alert-info justify-between">
+				<span>Tag / iPhone jetzt an den Leser halten ({d.learn.secondsLeft} s)</span>
 				<button class="btn btn-sm" onclick={() => act({ action: 'cancel_learn' })}>Abbrechen</button>
 			</div>
-		{:else if data.learn.result}
-			<div class="alert">{data.learn.result}</div>
+		{:else if d.learn.result}
+			<div class="alert">{d.learn.result}</div>
 		{/if}
-
-		{#if data.canModify}
-			<form class="flex gap-2" onsubmit={(e) => { e.preventDefault(); addPerson(); }}>
-				<input class="input input-bordered flex-1" placeholder="Neue Person, z. B. Stefan" bind:value={newName} maxlength="31" />
-				<button class="btn btn-primary" type="submit">Hinzufuegen</button>
+		{#if d.canModify}
+			<form class="flex gap-2" onsubmit={(e) => { e.preventDefault(); if (name.trim()) act({ action: 'add_person', name }); name = ''; }}>
+				<input class="input input-bordered flex-1" placeholder="Neue Person" bind:value={name} maxlength="31" />
+				<button class="btn btn-primary">+</button>
 			</form>
 		{/if}
-
-		{#each data.people as p (p.pid)}
-			<div class="card bg-base-200 shadow">
-				<div class="card-body p-4">
-					<div class="flex items-center justify-between gap-2">
-						<h2 class="card-title">
-							{p.name}
-							{#if !p.enabled}<span class="badge badge-error">gesperrt</span>{/if}
-						</h2>
-						{#if data.canModify}
-							<div class="flex flex-wrap gap-1">
-								<button class="btn btn-xs" onclick={() => rename(p)}>Umbenennen</button>
-								<button class="btn btn-xs" onclick={() => act({ action: 'set_enabled', pid: p.pid, enabled: !p.enabled })}>
-									{p.enabled ? 'Sperren' : 'Freigeben'}
-								</button>
-								<button class="btn btn-xs btn-error" onclick={() => removePerson(p)}>Loeschen</button>
-							</div>
-						{/if}
-					</div>
-
-					<ul class="divide-y divide-base-300">
-						{#each p.credentials as c (c.type + c.id)}
-							<li class="py-2 flex items-center justify-between gap-2">
-								<div>
-									<span class="badge badge-outline mr-2">{typeLabel[c.type]}</span>
-									<b>{c.label}</b>
-									<span class="text-xs opacity-60 ml-1">{c.type === 'finger' ? `Platz ${c.id}` : c.id}</span>
-									{#if c.type === 'tag' && !c.canUnlock}
-										<span class="badge badge-ghost ml-1">oeffnet nicht</span>
-									{/if}
-								</div>
-								{#if data.canModify}
-									<div class="flex flex-wrap gap-1">
-										{#if c.type === 'tag'}
-											<button class="btn btn-xs" onclick={() => act({ action: 'set_can_unlock', type: c.type, id: c.id, canUnlock: !c.canUnlock })}>
-												{c.canUnlock ? 'Oeffnen verbieten' : 'Oeffnen erlauben'}
-											</button>
-										{/if}
-										<button class="btn btn-xs" onclick={() => renameCred(c)}>Umbenennen</button>
-										<button class="btn btn-xs btn-error" onclick={() => removeCred(c)}>Loeschen</button>
-									</div>
-								{/if}
-							</li>
-						{:else}
-							<li class="py-2 opacity-60">Noch nichts zugeordnet</li>
-						{/each}
-					</ul>
-
-					{#if data.canModify}
-						<div class="flex flex-wrap gap-2 pt-2">
-							<button class="btn btn-sm btn-primary" disabled={!data.fingerprintAvailable || enrolling} onclick={() => learnFinger(p)}>Finger anlernen</button>
-							<button class="btn btn-sm" onclick={() => learnTag(p)}>NFC-Tag anlernen</button>
-							<button class="btn btn-sm" onclick={() => learnHomeKey(p)}>Home Key zuordnen</button>
-						</div>
+		{#each d.people as p (p.pid)}
+			<div class="card bg-base-200 card-body p-4">
+				<div class="flex justify-between gap-2">
+					<b class="text-lg">{p.name}{p.enabled ? '' : ' (gesperrt)'}</b>
+					{#if d.canModify}
+						<span class="flex gap-1">
+							<button class="btn btn-xs" onclick={() => ren(p)}>Name</button>
+							<button class="btn btn-xs" onclick={() => act({ action: 'set_enabled', pid: p.pid, enabled: !p.enabled })}>{p.enabled ? 'Sperren' : 'Freigeben'}</button>
+							<button class="btn btn-xs btn-error" onclick={() => del(p)}>Löschen</button>
+						</span>
 					{/if}
 				</div>
+				{#each p.credentials as c (c.type + c.id)}
+					<div class="flex justify-between gap-2 py-1">
+						<span>{T[c.type]}: <b>{c.label}</b> <small class="opacity-60">{c.id}</small>{c.canUnlock ? '' : ' (öffnet nicht)'}</span>
+						{#if d.canModify}
+							<span class="flex gap-1">
+								{#if c.type === 'tag'}<button class="btn btn-xs" onclick={() => act({ action: 'set_can_unlock', type: c.type, id: c.id, canUnlock: !c.canUnlock })}>{c.canUnlock ? 'Sperren' : 'Erlauben'}</button>{/if}
+								<button class="btn btn-xs" onclick={() => mv(c)}>Zuordnen</button>
+								<button class="btn btn-xs" onclick={() => rc(c)}>Name</button>
+								<button class="btn btn-xs btn-error" onclick={() => rm(c)}>X</button>
+							</span>
+						{/if}
+					</div>
+				{/each}
+				{#if d.canModify}
+					<div class="flex flex-wrap gap-2">
+						<button class="btn btn-sm btn-primary" disabled={!d.fingerprintAvailable || busy} onclick={() => learn(p, 'learn_finger', 'Zeigefinger rechts')}>Finger</button>
+						<button class="btn btn-sm" onclick={() => learn(p, 'learn_tag', 'Tag')}>NFC-Tag</button>
+						<button class="btn btn-sm" onclick={() => learn(p, 'learn_homekey', 'iPhone')}>Home Key</button>
+					</div>
+				{/if}
 			</div>
 		{/each}
-		{#if data.people.length === 0}
-			<p class="opacity-70">Noch keine Personen. Fingerabdruecke, die schon im Sensor sind, erscheinen unter "Nicht zugeordnet".</p>
-		{/if}
-
-		{#if data.canModify && data.fingerprintAvailable}
-			<div class="pt-4">
-				<button class="btn btn-sm btn-outline btn-error" onclick={() => confirm('ALLE Finger aus dem Sensor loeschen?') && act({ action: 'delete_all_fingers' })}>
-					Alle Finger loeschen
-				</button>
-			</div>
-		{/if}
 	{/if}
 </div>

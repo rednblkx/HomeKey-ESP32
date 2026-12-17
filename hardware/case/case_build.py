@@ -12,7 +12,13 @@ R503_BODY_D, R503_BODY_L = 25.0, 22.0    # keep-out behind the lid (assumed, che
 CL   = 1.0                               # clearance around parts
 WALL, FLOOR, LID_T = 3.0, 3.0, 6.0
 D_IN = SW_H + 8.0                        # inner depth
-MB, MT = 9.0, 2.0                        # bottom margin (hosts screw posts), top margin
+BEND = 30.0                              # room in front of the switch ports (they face the bottom wall) for cable bends
+MB, MT = 9.0 + BEND, 2.0                 # bottom margin (screw posts + cable bend room), top margin
+GLAND_D = 20.5                           # M20 cable gland bore (use 16.2 for M16, 18.6 for PG11)
+GLAND_X = 22.0                           # glands at x = -22 / +22 (clear of the screw posts at x = +-45)
+XIAO_L, XIAO_W = 21.0, 17.8              # OPTIONAL Seeed XIAO (Bluetooth proxy) footprint
+XIAO_X = -45.0                           # centre of the optional XIAO bay in the head row (left of the sensor)
+MARK_R_OUT, MARK_R_IN, MARK_DEPTH = 16.0, 14.0, 0.4   # NFC marker ring on the lid face
 GAP  = 5.0
 POST_R, PILOT_R, LIDHOLE_R = 4.0, 1.4, 1.7
 EAR_W, EAR_L, EAR_T, EAR_HOLE_R = 18.0, 12.0, 5.0, 2.25
@@ -33,8 +39,8 @@ y_sw0 = y0 + MB;            y_sw1 = y_sw0 + SW_BAY_D
 y_ol0 = y_sw1 + GAP;        y_ol1 = y_ol0 + OL_BAY_W
 y_hd0 = y_ol0 + STRIP_H + GAP; y_hd1 = y_hd0 + HEAD_H
 y_head = (y_hd0 + y_hd1)/2
-x_r503 = -WI/2 + 22.0
-x_nfc  = 25.0
+x_r503 = 0.0                 # fingerprint bore centred
+x_nfc  = 39.0                # right of the sensor: keeps 0.5 mm to the R503 body, clear of the lid screw
 x_ol0  = -WI/2 + 22.0       # plug room on the left, Olimex RJ45 end faces left
 posts = [(-45.0, y0 + 4.5), (45.0, y0 + 4.5), (-(WI/2 - 4.5), HI/2 - 4.5), (WI/2 - 4.5, HI/2 - 4.5)]
 
@@ -145,10 +151,39 @@ for (xa, ya) in ((ol_x0 - 3, y_ol0 - 3), (ol_x1, y_ol0 - 3), (ol_x0 - 3, y_ol1),
     sk.sketchCurves.sketchLines.addTwoPointRectangle(P(xa, ya), P(xa + 3, ya + 3))
 ext(tray, sk, FLOOR - 1.0, 9.0, FO.JoinFeatureOperation, "Anschlaege")
 
-# cable passages: LAN in (right wall, strip row), door-opener wire (left wall, head row)
+# cable glands: two M20 holes in the bottom wall, in front of the switch ports (in from outside, out to the Dahua).
+# The switch-to-ESP patch cable stays inside. No LAN hole on the right and no door-opener hole any more.
 z_cable = FLOOR + 14.0
-side_hole(tray, WO/2 - WALL/2, y_ol0 + OL_BAY_W/2, z_cable, 8.1, "Loch_LAN_rechts")
-side_hole(tray, -(WO/2 - WALL/2), y_head, FLOOR + 14.0, 4.5, "Loch_Tueroeffner_links")
+def front_hole(comp, y_wall, x, z, r, name):
+    """Round hole through the bottom wall (normal = Y)."""
+    for sign in (1, -1):
+        pi = comp.constructionPlanes.createInput()
+        pi.setByOffset(comp.xZConstructionPlane, VI.createByReal(sign*cm(y_wall)))
+        pl = comp.constructionPlanes.add(pi)
+        if abs(pl.geometry.origin.y - cm(y_wall)) < 1e-4:
+            break
+        pl.deleteMe()
+    assert abs(pl.geometry.origin.y - cm(y_wall)) < 1e-4, "could not place front wall plane"
+    sk = comp.sketches.add(pl)
+    c = sk.modelToSketchSpace(adsk.core.Point3D.create(cm(x), cm(y_wall), cm(z)))
+    sk.sketchCurves.sketchCircles.addByCenterRadius(adsk.core.Point3D.create(c.x, c.y, 0), cm(r))
+    inp = comp.features.extrudeFeatures.createInput(sk.profiles.item(0), FO.CutFeatureOperation)
+    inp.setSymmetricExtent(VI.createByReal(cm(12.0)), True)
+    comp.features.extrudeFeatures.add(inp).name = name
+for i, gx in enumerate((-GLAND_X, GLAND_X)):
+    front_hole(tray, -HO/2 + WALL/2, gx, z_cable, GLAND_D/2, "Kabelverschraubung_%d" % (i + 1))
+
+# OPTIONAL bay for a Seeed XIAO ESP32-C3 Bluetooth proxy (not required): two rails and four corner stops, left of the sensor.
+sk = tray.sketches.add(tray.xYConstructionPlane)
+bx0, bx1 = XIAO_X - XIAO_L/2 - CL, XIAO_X + XIAO_L/2 + CL
+by0, by1 = y_head - XIAO_W/2 - CL, y_head + XIAO_W/2 + CL
+for (xa, ya) in ((bx0 - 2.5, by0 - 2.5), (bx1, by0 - 2.5), (bx0 - 2.5, by1), (bx1, by1)):
+    sk.sketchCurves.sketchLines.addTwoPointRectangle(P(xa, ya), P(xa + 2.5, ya + 2.5))
+ext(tray, sk, FLOOR - 1.0, 7.0, FO.JoinFeatureOperation, "XIAO_Anschlaege_optional")
+sk = tray.sketches.add(tray.xYConstructionPlane)
+for ya in (by0 + 2.0, by1 - 4.0):
+    sk.sketchCurves.sketchLines.addTwoPointRectangle(P(bx0, ya), P(bx1, ya + 2.0))
+ext(tray, sk, FLOOR - 1.0, 3.0, FO.JoinFeatureOperation, "XIAO_Auflage_optional")
 
 # ------------------------------------------------------------------ lid (built directly at z = HT, closed position)
 lid_occ, lid = new_comp("Gehaeuse_v2_Deckel")
@@ -160,6 +195,16 @@ ext(lid, circ_sk(lid, posts, LIDHOLE_R), HT - 1.0, LID_T + 2.0, FO.CutFeatureOpe
 ext(lid, circ_sk(lid, [(x_r503, y_head)], R503_HOLE/2), HT - 1.0, LID_T + 2.0, FO.CutFeatureOperation, "R503_Bohrung")
 ext(lid, rect_sk(lid, x_nfc - POCKET_X/2, y_head - POCKET_Y/2, x_nfc + POCKET_X/2, y_head + POCKET_Y/2),
     HT - 0.5, POCKET_DEPTH + 0.5, FO.CutFeatureOperation, "NFC_Tasche")
+
+# NFC marker: shallow ring on the outer lid face above the antenna (skin stays > 1 mm)
+sk = lid.sketches.add(lid.xYConstructionPlane)
+sk.sketchCurves.sketchCircles.addByCenterRadius(P(x_nfc, y_head), cm(MARK_R_OUT))
+sk.sketchCurves.sketchCircles.addByCenterRadius(P(x_nfc, y_head), cm(MARK_R_IN))
+ring = min((sk.profiles.item(i) for i in range(sk.profiles.count)), key=lambda pr: pr.areaProperties().area)
+inp = lid.features.extrudeFeatures.createInput(ring, FO.CutFeatureOperation)
+inp.startExtent = adsk.fusion.OffsetStartDefinition.create(VI.createByReal(cm(HT + LID_T - MARK_DEPTH)))
+inp.setDistanceExtent(False, VI.createByReal(cm(MARK_DEPTH + 0.5)))
+lid.features.extrudeFeatures.add(inp).name = "NFC_Markierung"
 
 # ------------------------------------------------------------------ fit-check placeholders (hidden later)
 ph_occ, ph = new_comp("Platzhalter_v2_Einbauten")

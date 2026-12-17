@@ -81,6 +81,20 @@ int main() {
   for (size_t i = 0; i < Model::MAX_CREDS_PER_PERSON; ++i) CHECK(big.addCredential(pid, CredType::Finger, std::to_string(i), "f", true).empty());
   CHECK(!big.addCredential(pid, CredType::Finger, "200", "f", true).empty());
 
+  // moving a credential between people
+  {
+    Model mv;
+    uint16_t a = 0, b = 0;
+    CHECK(mv.addPerson("A", &a).empty());
+    CHECK(mv.addPerson("B", &b).empty());
+    CHECK(mv.addCredential(a, CredType::Finger, "5", "x", true).empty());
+    CHECK(mv.moveCredential(CredType::Finger, "5", b).empty());
+    CHECK(mv.find(a)->creds.empty() && mv.find(b)->creds.size() == 1);
+    CHECK(mv.moveCredential(CredType::Finger, "5", b).empty());
+    CHECK(!mv.moveCredential(CredType::Finger, "6", b).empty());
+    CHECK(!mv.moveCredential(CredType::Finger, "5", 999).empty());
+  }
+
   // hex helper
   CHECK(Model::toHex({0x04, 0xA1, 0x0F}) == "04A10F");
   std::printf(failures ? "%d FAILURES\n" : "all tests passed\n", failures);

@@ -106,6 +106,7 @@ uint16_t PeopleManager::unassignedPid() {
         if (p.name == UNASSIGNED) return p.pid;
     uint16_t pid = 0;
     m_model.addPerson(UNASSIGNED, &pid);
+    m_model.setEnabled(pid, false);   // nothing unlocks until it is assigned to a real person
     return pid;
 }
 
@@ -169,9 +170,9 @@ bool PeopleManager::authorizeFinger(uint16_t slot, std::string& who) {
         const people::Credential* c = nullptr;
         const people::Person* p = m_model.findByCredential(CredType::Finger, id, &c);
         if (!p) {
-            ESP_LOGW(TAG, "Finger %u is not assigned to a person, allowing (sensor knows it).", slot);
+            ESP_LOGW(TAG, "Finger %u is not assigned to a person, denying.", slot);
             who.clear();
-            return true;
+            return false;
         }
         who = p->name;
         label = c->label;
@@ -183,6 +184,27 @@ bool PeopleManager::authorizeFinger(uint16_t slot, std::string& who) {
 }
 
 // ---------------------------------------------------------------- NFC tags and Home Key
+
+bool PeopleManager::allowHomeKeyTap(const std::vector<uint8_t>& endpointId) {
+    {
+        std::lock_guard<std::mutex> lock(m_mx);
+        expireLearn();
+        if (m_learn == Learn::HomeKey) return true;
+    }
+    return authorizeHomeKey(endpointId);
+}
+
+bool PeopleManager::authorizeHomeKey(const std::vector<uint8_t>& endpointId) {
+    const std::string id = people::Model::toHex(endpointId);
+    std::lock_guard<std::mutex> lock(m_mx);
+    const people::Credential* c = nullptr;
+    const people::Person* p = m_model.findByCredential(CredType::HomeKey, id, &c);
+    if (!p) {
+        ESP_LOGW(TAG, "Home Key %s is not assigned to a person, denying.", id.c_str());
+        return false;
+    }
+    return p->enabled && c->canUnlock;
+}
 
 void PeopleManager::onNfcTap(const uint8_t* data, size_t size) {
     if (size == 0 || data == nullptr) return;
@@ -227,7 +249,7 @@ void PeopleManager::onNfcTap(const uint8_t* data, size_t size) {
             known = true;
             who = p->name;
             label = c->label;
-            allowed = (type == CredType::HomeKey) ? true : (p->enabled && c->canUnlock);
+            allowed = p->enabled && c->canUnlock;
         }
     }
     if (!known) return;
@@ -338,6 +360,9 @@ bool PeopleManager::handleAction(cJSON* body, std::string& error) {
             }
         }
         error = m_model.removeCredential(type, id);
+    } else if (a == "move_credential") {
+        if (!hasType || !id || !hasPid) { error = "Angaben fehlen"; return false; }
+        error = m_model.moveCredential(type, id, pid);
     } else if (a == "add_tag") {                      // UID typed in by hand
         if (!hasPid || !id) { error = "Angaben fehlen"; return false; }
         error = m_model.addCredential(pid, CredType::Tag, id, label ? label : "Tag", false);

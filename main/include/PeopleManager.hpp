@@ -17,8 +17,7 @@
  * - Fingers: enrolled through FingerprintManager; slots are kept in sync with the sensor.
  * - NFC tags: unlock only when the tag is assigned to an enabled person AND its "canUnlock" flag is set
  *   (new tags start with canUnlock = false because a UID can be copied).
- * - Home Key: assignment is for attribution only. Home Key unlocking is decided by the Home Key code path,
- *   so a disabled person's Home Key still opens the door; revoke it in Apple Home instead.
+ * - Home Key: only endpoints assigned to an enabled person unlock (checked in LockManager).
  * - One web endpoint pair (GET list / POST action) drives everything, see handleAction().
  */
 class PeopleManager {
@@ -34,8 +33,13 @@ public:
     void attachFingerprint(FingerprintManager* fp);
     void registerUnlockCallback(UnlockFn fn) { m_unlock = std::move(fn); }
 
-    /** Decision for a matched finger. Unknown slots are allowed (the sensor itself knows the finger). */
+    /** Decision for a matched finger. Only slots assigned to an enabled person unlock. */
     bool authorizeFinger(uint16_t slot, std::string& who);
+
+    /** Reader side: lets a Home Key tap through when the endpoint is allowed OR a Home Key is currently being learned. */
+    bool allowHomeKeyTap(const std::vector<uint8_t>& endpointId);
+    /** Home Key decision: only endpoints assigned to an enabled person unlock. */
+    bool authorizeHomeKey(const std::vector<uint8_t>& endpointId);
 
     /** Full state for the web UI. `canModify` tells the UI whether write actions are permitted. */
     std::string listJson(bool canModify);

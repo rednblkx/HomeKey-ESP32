@@ -141,6 +141,24 @@ public:
     return "Eintrag nicht gefunden";
   }
 
+  /** Moves a credential to another person. */
+  std::string moveCredential(CredType type, const std::string& rawId, uint16_t toPid) {
+    Person* to = mut_(toPid);
+    if (!to) return "Person nicht gefunden";
+    std::string id = canonicalId(type, rawId);
+    for (auto& p : people_) {
+      auto it = std::find_if(p.creds.begin(), p.creds.end(), [&](const Credential& c) { return c.type == type && c.id == id; });
+      if (it == p.creds.end()) continue;
+      if (p.pid == toPid) return "";
+      if (to->creds.size() >= MAX_CREDS_PER_PERSON) return "Zu viele Eintraege fuer diese Person";
+      Credential c = *it;
+      p.creds.erase(it);
+      to->creds.push_back(c);
+      return "";
+    }
+    return "Eintrag nicht gefunden";
+  }
+
   /** Drops finger entries whose slot is no longer stored in the sensor. Returns how many were dropped. */
   size_t pruneFingers(const std::vector<uint16_t>& liveSlots) {
     size_t dropped = 0;
