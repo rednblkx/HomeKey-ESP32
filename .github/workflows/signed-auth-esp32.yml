@@ -1,0 +1,87 @@
+name: Experimental signed HomeKey ESP32
+
+on:
+  push:
+    branches:
+      - feature/signed-mqtt-auth
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: signed-homekey-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verifier-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+      - name: Test verifier
+        working-directory: examples/home_assistant_signed_auth
+        run: |
+          python -m pip install cryptography
+          python -m unittest discover -s tests -v
+          python -m compileall -q custom_components
+
+  esp32:
+    runs-on: ubuntu-latest
+    needs: verifier-tests
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          submodules: recursive
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Build web interface
+        working-directory: data
+        run: |
+          bun install
+          bun run build
+          find dist -regex '.*\.\(html\|css\|br\|js\|json.gz\)' -delete
+      - name: Prepare build configuration
+        run: |
+          printf '\nCONFIG_HOMEKEY_SIGNED_MQTT_AUTH=y\n' >> sdkconfig.defaults
+          mkdir -p build managed_components
+          sudo chown -R 1000:1000 build managed_components
+      - name: Compile classic ESP32 (4 MB flash, unencrypted bench build)
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.5.5
+          target: esp32
+          path: '.'
+          extra_docker_args: >-
+            -v ${{ github.workspace }}/build:/project/build
+            -v ${{ github.workspace }}/managed_components:/project/managed_components
+          command: |
+            CI=true idf.py build
+            grep -qx 'CONFIG_HOMEKEY_SIGNED_MQTT_AUTH=y' sdkconfig
+            CI=true idf.py merge-bin
+      - name: Prepare downloadable test binaries
+        run: |
+          sudo chown -R "$USER:$USER" build managed_components
+          mkdir -p artifacts
+          cp build/HomeKey-ESP32.bin artifacts/esp32.signed-auth.firmware.ota.bin
+          cp build/merged-binary.bin artifacts/esp32.signed-auth.firmware.factory.bin
+          cp build/spiffs.bin artifacts/esp32.signed-auth.littlefs.bin
+          printf '%s\n' "$GITHUB_SHA" > artifacts/COMMIT.txt
+          (cd artifacts && sha256sum *.bin > SHA256SUMS.txt)
+      - name: Upload experimental firmware
+        uses: actions/upload-artifact@v7
+        with:
+          name: esp32-signed-homekey-bench-firmware
+          path: artifacts/
+          if-no-files-found: error
+          retention-days: 30

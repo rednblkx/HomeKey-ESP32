@@ -32,6 +32,24 @@ example adds a second, independent check before acting on HomeKey events.
 It does not repair broker authorization, protect other MQTT-controlled devices,
 or authenticate arbitrary lock-state or command messages.
 
+### Why this feature was proposed
+
+The Home Assistant Mosquitto broker app's [issue #5: ACL enforcement
+regression](https://github.com/home-assistant/app-mosquitto/issues/5) was
+reported after upgrading from 6.5.2 to 7.0.1. Follow-up reports describe
+unexpected access outside configured topic permissions on 7.1.2 and 7.1.3.
+As of December 20, 2026, the issue is open. This concerns the Home Assistant
+broker app configuration, not all Mosquitto deployments. The issue is
+particularly relevant when a raw MQTT message could actuate a door lock.
+
+The contribution originated with [@beedub85](https://github.com/beedub85)'s
+ESP32/PN532, eufy FamiLock and Home Assistant integration. The signed channel
+is intended as defense in depth: even when topic ACLs cannot be relied on,
+the example verifier requires a valid signature from the pinned reader and
+a fresh, single-use challenge. It is not a workaround that restores ACL
+enforcement. Continue to restrict broker access and verify that a supported
+broker enforces permissions. Avoid any unsigned unlock path.
+
 ## Hardware and prerequisites
 
 - ESP32 supported by the upstream project, PN532 in SPI mode and USB data cable.
@@ -51,6 +69,28 @@ or authenticate arbitrary lock-state or command messages.
 - A spare ESP32 or isolated bench environment for initial evaluation.
 
 ## 1. Build the experimental firmware
+
+### Download a GitHub Actions bench build (classic ESP32)
+
+The [experimental build workflow](https://github.com/beedub85/HomeKey-ESP32/actions/workflows/signed-auth-esp32.yml)
+runs on changes to the feature branch and tests the Python verifier before
+compiling the classic ESP32 with signed authentication enabled. If Actions
+is disabled on a new fork, enable it in the repository Actions tab. A
+manual dispatch is only available once the workflow is on the default branch;
+subsequent pushes to the feature branch trigger it automatically when Actions
+is enabled.
+
+After a successful run, download the **esp32-signed-homekey-bench-firmware**
+artifact ZIP. It contains the full factory image, the application-only OTA
+image, LittleFS image, commit identifier, and SHA-256 checksums. All are
+**unencrypted development builds**; they are not production releases.
+Use the factory image only on an isolated compatible classic ESP32
+(spare board preferred), not as an OTA upload. Do not install the OTA
+image over an existing release until compatibility has been verified.
+The artifact is retained for 30 days. A green workflow verifies compilation
+and unit tests, not real-world authorization or physical lock safety.
+
+### Build locally
 
 Use the upstream toolchain and matching chip target. The upstream CI at the
 time of this example uses ESP-IDF 5.5.5. Install ESP-IDF and Bun as needed for

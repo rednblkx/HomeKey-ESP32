@@ -313,6 +313,14 @@ with Ed25519 signatures and one-time challenges, including a Home Assistant
 verifier and detailed setup/test instructions. This is intended for isolated
 bench testing and review, not production door control.
 
+**Motivation:** Home Assistant's Mosquitto broker app has an open [ACL
+enforcement issue (#5)](https://github.com/home-assistant/app-mosquitto/issues/5),
+first reported on app 7.0.1 and subsequently reported on 7.1.3. Configured
+topic restrictions may not be enforced. An authenticated MQTT connection
+alone is therefore not a reliable authorization signal for a door unlock.
+This experimental feature adds independent message verification; it does
+not fix the broker or protect other MQTT command paths.
+
 See [Signed HomeKey MQTT authentication for Home Assistant](examples/home_assistant_signed_auth/README.md).
 
 ### Contributing
@@ -336,6 +344,8 @@ HomeKey-ESP32 is openly developed and maintained by the community. Your support 
 - **Contribute documentation** to help others
 
 ## Credits
+
+- **[@beedub85](https://github.com/beedub85)**: Contributor; HomeKey-to-eufy/Home Assistant integration, project motivation, bench testing of the original integration, and experimental signed MQTT authentication contribution
 
 - **[@kormax](https://github.com/kormax)**: Reverse-engineered the HomeKey NFC protocol and published the foundational [PoC implementation](https://github.com/kormax/apple-home-key-reader)
 - **[@kupa22](https://github.com/kupa22)**: Researched the HAP (HomeKit Accessory Protocol) side of HomeKey
