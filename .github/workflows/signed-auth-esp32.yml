@@ -3,7 +3,6 @@ name: Experimental signed HomeKey ESP32
 on:
   push:
     branches:
-      - feature/signed-mqtt-auth
       - feature/signed-mqtt-auth-review
   pull_request:
     branches: [main]
@@ -88,9 +87,9 @@ jobs:
             set -e
             CI=true idf.py build
             if [ "${{ matrix.signed }}" = true ]; then
-              grep -qx 'CONFIG_HOMEKEY_SIGNED_MQTT_AUTH=y' sdkconfig
+              grep -qx "CONFIG_HOMEKEY_SIGNED_MQTT_AUTH=y" sdkconfig
             else
-              grep -qx '# CONFIG_HOMEKEY_SIGNED_MQTT_AUTH is not set' sdkconfig
+              grep -qx "# CONFIG_HOMEKEY_SIGNED_MQTT_AUTH is not set" sdkconfig
             fi
             if [ "${{ matrix.target }}" = esp32 ] && [ "${{ matrix.signed }}" = true ]; then
               CI=true idf.py merge-bin
