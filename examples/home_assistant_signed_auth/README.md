@@ -38,12 +38,13 @@ The Home Assistant Mosquitto broker app's [issue #5: ACL enforcement
 regression](https://github.com/home-assistant/app-mosquitto/issues/5) was
 reported after upgrading from 6.5.2 to 7.0.1. Follow-up reports describe
 unexpected access outside configured topic permissions on 7.1.2 and 7.1.3.
-As of December 20, 2026, the issue is open. This concerns the Home Assistant
+As of December 21, 2026, the issue is open. This concerns the Home Assistant
 broker app configuration, not all Mosquitto deployments. The issue is
 particularly relevant when a raw MQTT message could actuate a door lock.
 
 The contribution originated with [@beedub85](https://github.com/beedub85)'s
-ESP32/PN532, eufy FamiLock and Home Assistant integration. The signed channel
+ESP32/PN532, eufy FamiLock and Home Assistant integration. Thank you to
+@beedub85 for the project motivation, contribution and real hardware validation. The signed channel
 is intended as defense in depth: even when topic ACLs cannot be relied on,
 the example verifier requires a valid signature from the pinned reader and
 a fresh, single-use challenge. It is not a workaround that restores ACL
@@ -74,7 +75,9 @@ broker enforces permissions. Avoid any unsigned unlock path.
 
 The [experimental build workflow](https://github.com/beedub85/HomeKey-ESP32/actions/workflows/signed-auth-esp32.yml)
 runs on changes to the feature branch and tests the Python verifier before
-compiling the classic ESP32 with signed authentication enabled. If Actions
+compiling the four supported ESP32 targets with signed authentication enabled
+and a classic ESP32 build with it disabled. Only the signed classic ESP32
+bench artifact is published. Compile checks are not hardware validation. If Actions
 is disabled on a new fork, enable it in the repository Actions tab. A
 manual dispatch is only available once the workflow is on the default branch;
 subsequent pushes to the feature branch trigger it automatically when Actions
@@ -99,7 +102,7 @@ the web UI. In an ESP-IDF shell:
 ```sh
 git clone --recursive https://github.com/beedub85/HomeKey-ESP32.git
 cd HomeKey-ESP32
-git checkout feature/signed-mqtt-auth
+git checkout feature/signed-mqtt-auth-review
 git submodule update --init --recursive
 idf.py set-target esp32
 idf.py menuconfig
@@ -279,8 +282,10 @@ JSON fields are exactly `challenge`, `readerId`, `issuerId`,
 signature represented by 128 lowercase hex characters. The signed topic
 and the pinned reader-specific public key bind the envelope to the
 configured verifier. The verifier rejects malformed envelopes, additional
-or duplicated keys, retained delivery, expired/unknown challenges,
+or duplicated keys, deliveries marked retained by MQTT, expired/unknown challenges,
 unauthorized issuer/endpoint pairs, wrong readers and invalid signatures.
+The MQTT retain flag describes delivery, not necessarily the publishing client's
+original retain setting; freshness and single-use verification remain mandatory.
 A challenge is consumed before creating a local event, and a restart
 generates a new random challenge; no synchronized clocks are needed.
 
@@ -337,10 +342,40 @@ no local event is emitted, check lowercase IDs, pinned public key, expected
 challenge, expiry and allowlist. If taps fail during reconnect, wait for
 the next challenge. Do not disable validation or add a raw MQTT fallback.
 
-## Status
+## Status and observed hardware results
 
-The transport-independent verifier has automated unit tests. Firmware builds,
-hardware tests, live Home Assistant integration and independent security
-review are required before claiming production readiness. The example is
-intended as a contribution for discussion and review, not as an Apple-
-certified product or a replacement for a commercial certified lock.
+Hardware validation reported by [@beedub85](https://github.com/beedub85)
+on December 20, 2026 (local time in Canada), using the unencrypted classic
+ESP32 build from commit `6b7076c`, PN532 over SPI, iPhone Home Key,
+Home Assistant OS and the Mosquitto broker app 7.1.3. The existing eufy
+FamiLock was controlled via its Home Assistant lock entity, without any
+GPIO relay or external LEDs.
+
+| Check | Evidence / result |
+| --- | --- |
+| Python verifier suite | 9 tests passed in [CI run 50704128233](https://github.com/beedub85/HomeKey-ESP32/actions/runs/50704128233) |
+| Classic ESP32 signed build | Compiled successfully in the same CI run |
+| Firmware and LittleFS OTA from v0.9 | Booted on the tested board; not a general compatibility guarantee |
+| PN532 and existing Home Key pairing | Reader detected; enrolled iPhone authenticated |
+| MQTT TLS | Connected with full certificate validation and a configured CA |
+| Trusted reader enrollment | Local serial public key pinned in private HA configuration |
+| Real signed event | HA emitted a verified `homekey_signed_auth` event |
+| Expired signed message replay | No additional verified event observed |
+| Fresh tap after stale replay | A new verified event appeared |
+| Physical lock | Operator confirmed the eufy FamiLock unlocked during a supervised test |
+
+The automated tests also cover immediate duplicate rejection, expiry,
+verifier restart, invalid signatures, wrong keys/identifiers, flagged
+retained messages and malformed payloads. These are isolated verifier tests;
+not all of these cases have yet been exercised on the live MQTT/HA path.
+The original unsigned unlock automation was disabled before the supervised
+physical test. The public example contains no household-specific enrollment
+identifiers, keys, network addresses or HA entity IDs.
+
+Still pending: full live negative tests, reconnect and restart validation,
+results of regression builds and hardware tests on other targets, secure
+key storage assessment, review of every alternate actuation path, and
+independent security review. The successful test demonstrates functional
+feasibility only. Do not enable unattended door control on this basis.
+This is a contribution for discussion and review, not an Apple-certified
+product or a replacement for a commercial certified lock.
