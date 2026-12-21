@@ -52,6 +52,9 @@ MqttManager::~MqttManager() {
  * then removes all EventBus subscriptions registered by this instance.
  */
 void MqttManager::end() {
+#ifdef CONFIG_HOMEKEY_SIGNED_MQTT_AUTH
+    m_signedAuth.disconnect();
+#endif
     if (m_client) {
         ESP_LOGI(TAG, "Stopping MQTT client...");
         esp_mqtt_client_stop(m_client);
@@ -236,6 +239,9 @@ void MqttManager::onMqttEvent(esp_event_base_t base, int32_t event_id, void* eve
             onConnected();
             break;
         case MQTT_EVENT_DISCONNECTED:
+#ifdef CONFIG_HOMEKEY_SIGNED_MQTT_AUTH
+            m_signedAuth.disconnect();
+#endif
             ESP_LOGW(TAG, "MQTT_EVENT_DISCONNECTED: Client disconnected from broker");
             m_isConnected = false;
             publishMqttStatus(false, MqttErrorCode::NONE);
@@ -250,8 +256,16 @@ void MqttManager::onMqttEvent(esp_event_base_t base, int32_t event_id, void* eve
             ESP_LOGD(TAG, "MQTT_EVENT_PUBLISHED: Message published successfully (msg_id=%d)", event->msg_id);
             break;
         case MQTT_EVENT_DATA: {
+            if (!event->topic || !event->data) break;
             std::string topic(event->topic, event->topic_len);
             std::string data(event->data, event->data_len);
+#ifdef CONFIG_HOMEKEY_SIGNED_MQTT_AUTH
+            if (topic == m_mqttConfig.hkTopic + "/signed/challenge") {
+                if (!event->retain && event->current_data_offset == 0 &&
+                    event->data_len == event->total_data_len) m_signedAuth.challenge(data);
+                break;
+            }
+#endif
             ESP_LOGD(TAG, "MQTT_EVENT_DATA: Received %d bytes on topic '%s'", event->data_len, topic.c_str());
             onData(topic, data);
             break;
@@ -333,6 +347,14 @@ void MqttManager::onConnected() {
     publish(m_mqttConfig.lwtTopic, "online", 1, true);
 
     int ret;
+#ifdef CONFIG_HOMEKEY_SIGNED_MQTT_AUTH
+    if (m_mqttConfig.useSSL && !m_mqttConfig.allowInsecure && m_signedAuth.begin()) {
+        ret = esp_mqtt_client_subscribe(m_client, (m_mqttConfig.hkTopic + "/signed/challenge").c_str(), 0);
+        if (ret < 0) ESP_LOGE(TAG, "Failed to subscribe to signed authentication challenge");
+    } else {
+        ESP_LOGE(TAG, "Signed authentication unavailable; verified MQTT TLS and signing key required");
+    }
+#endif
     ret = esp_mqtt_client_subscribe(m_client, m_mqttConfig.lockStateCmd.c_str(), 0);
     if (ret < 0) ESP_LOGW(TAG, "Failed to subscribe to lockStateCmd");
     ret = esp_mqtt_client_subscribe(m_client, m_mqttConfig.lockCStateCmd.c_str(), 0);
@@ -478,6 +500,11 @@ void MqttManager::publishLockState(const int currentState, const int targetState
  * @param readerId Byte sequence of the reader identifier; encoded as an uppercase hex string in the `readerId` JSON field.
  */
 void MqttManager::publishHomeKeyTap(const std::vector<uint8_t>& issuerId, const std::vector<uint8_t>& endpointId, const std::vector<uint8_t>& readerId) {
+#ifdef CONFIG_HOMEKEY_SIGNED_MQTT_AUTH
+    const std::string signedPayload = m_signedAuth.sign(issuerId, endpointId, readerId);
+    if (!signedPayload.empty()) publish(m_mqttConfig.hkTopic + "/signed", signedPayload, 0, false);
+    else ESP_LOGW(TAG, "Signed HomeKey event unavailable; no unsigned authorization fallback");
+#else
     std::string payload = JsonBuilder::object()
         .addString("issuerId", fmt::format("{:02X}", fmt::join(issuerId, "")))
         .addString("endpointId", fmt::format("{:02X}", fmt::join(endpointId, "")))
@@ -485,6 +512,7 @@ void MqttManager::publishHomeKeyTap(const std::vector<uint8_t>& issuerId, const 
         .addBool("homekey", true)
         .toStringUnformatted();
     publish(m_mqttConfig.hkTopic, payload);
+#endif
 }
 
 /**

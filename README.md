@@ -306,6 +306,15 @@ idf.py -p /dev/ttyUSB0 flash
 idf.py monitor
 ```
 
+### Experimental signed MQTT authentication
+
+An opt-in development example for authenticating successful HomeKey events
+with Ed25519 signatures and one-time challenges, including a Home Assistant
+verifier and detailed setup/test instructions. This is intended for isolated
+bench testing and review, not production door control.
+
+See [Signed HomeKey MQTT authentication for Home Assistant](examples/home_assistant_signed_auth/README.md).
+
 ### Contributing
 
 Contributions are welcomed! Please see the [Contributing Guidelines](CONTRIBUTING.md) for details.

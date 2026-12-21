@@ -1,0 +1,13 @@
+{
+  "domain": "homekey_signed_auth",
+  "name": "HomeKey Signed Authentication (experimental)",
+  "version": "0.1.0",
+  "documentation": "https://github.com/rednblkx/HomeKey-ESP32",
+  "dependencies": [
+    "mqtt"
+  ],
+  "codeowners": [],
+  "iot_class": "local_push",
+  "integration_type": "service",
+  "requirements": []
+}

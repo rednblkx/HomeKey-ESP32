@@ -7,3 +7,13 @@ menu "Arduino subsystem serial logging"
     bool "Initialize serial logging for the Arduino subsystem and by extent for HomeSpan"
     default y
 endmenu
+
+menu "Experimental signed MQTT authentication"
+    config HOMEKEY_SIGNED_MQTT_AUTH
+        bool "Sign successful HomeKey MQTT events (Ed25519)"
+        default n
+        help
+            Requires verified MQTT TLS and a compatible receiver that issues
+            single-use challenges. Replaces unsigned successful HomeKey events.
+            Enable only for testing; see examples/home_assistant_signed_auth.
+endmenu
