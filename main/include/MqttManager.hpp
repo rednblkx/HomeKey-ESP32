@@ -2,6 +2,7 @@
 #include "app_event_loop.hpp"
 #include "eventStructs.hpp"
 #include "mqtt_client.h"
+#include "SignedMqttAuth.hpp"
 #include <string>
 #include <vector>
 
@@ -115,6 +116,9 @@ private:
     esp_mqtt_client_handle_t m_client;
     const std::string &device_name;
     bool m_isConnected = false;
+#ifdef CONFIG_HOMEKEY_SIGNED_MQTT_AUTH
+    SignedMqttAuth m_signedAuth;
+#endif
     
     // SSL/TLS related members
     bool m_sslConfigured;

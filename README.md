@@ -306,6 +306,14 @@ idf.py -p /dev/ttyUSB0 flash
 idf.py monitor
 ```
 
+### Experimental signed MQTT authentication
+
+Optional Ed25519-signed HomeKey events with a Home Assistant verifier, motivated
+by the [Mosquitto broker app ACL regression](https://github.com/home-assistant/app-mosquitto/issues/5).
+See the [setup and test guide](examples/home_assistant_signed_auth/README.md)
+for the protocol, observed results and limitations. Disabled by default;
+intended for bench testing and review.
+
 ### Contributing
 
 Contributions are welcomed! Please see the [Contributing Guidelines](CONTRIBUTING.md) for details.
@@ -327,6 +335,8 @@ HomeKey-ESP32 is openly developed and maintained by the community. Your support 
 - **Contribute documentation** to help others
 
 ## Credits
+
+- **[@beedub85](https://github.com/beedub85)**: Signed MQTT authentication contribution and hardware validation
 
 - **[@kormax](https://github.com/kormax)**: Reverse-engineered the HomeKey NFC protocol and published the foundational [PoC implementation](https://github.com/kormax/apple-home-key-reader)
 - **[@kupa22](https://github.com/kupa22)**: Researched the HAP (HomeKit Accessory Protocol) side of HomeKey
