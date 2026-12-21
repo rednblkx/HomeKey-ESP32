@@ -39,6 +39,8 @@ flashing deployed readers.
    console. Do not enroll a key received over MQTT.
 4. Note the configured HomeKey topic (default:
    `<CLIENT_ID>/homekey/auth`). Use separate topics and signing keys per reader.
+   Neither derived signed topic may overlap an existing configured MQTT topic.
+   A conflicting configuration prevents MQTT from starting; correct it and reboot.
 
 The reader generates its signing seed on first provisioning while connected
 to Wi-Fi and stores it in NVS (`hk_signed`). An erased seed requires deliberate
@@ -167,6 +169,8 @@ python -m unittest discover -s tests -v
 
 - [ ] Build selected ESP32 target with option enabled and disabled.
 - [ ] Verify no changes to ordinary authentication when option is disabled.
+- [ ] Verify distinct MQTT topics preserve normal commands; conflicting signed
+      topics prevent MQTT startup without unsigned authorization fallback.
 - [ ] Verify key persisted across reboot; no new key on each reconnect.
 - [ ] Verify TLS and CA validation, refusal with incorrect CA/hostname.
 - [ ] Valid enrolled phone and watch each produce one local event on tap.
@@ -194,8 +198,8 @@ The tested firmware was commit `6b7076c`, not the latest review branch.
 - [Review CI run 50802159378](https://github.com/beedub85/HomeKey-ESP32/actions/runs/50802159378):
   verifier tests passed; classic, C3 and S3 compiled but the workflow's
   post-build check failed. The signed C6 image exceeded the application
-  partition by 2,016 bytes. C6 is not yet supported by this experimental
-  feature without resolving the size issue.
+  partition by 2,016 bytes. A subsequent size reduction requires a successful
+  C6 build before claiming compatibility.
 
 Hardware validation on other targets, the complete live negative-test
 checklist, secure key storage assessment and independent review are pending.

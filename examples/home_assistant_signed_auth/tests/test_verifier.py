@@ -79,6 +79,13 @@ class Tests(unittest.TestCase):
                         json.dumps(data)[:-1] + ',"readerId":"11"}'):
             self.assertIsNone(self.verifier.accept(payload))
 
+    def test_hex_validation(self):
+        self.assertTrue(v.is_hex("0123456789abcdef", 16))
+        for value in (None, 1234, b"abcd", "ABCD", "abc", "abcde",
+                      "ab\nc", "ab c", "abｃｄ", "abg0"):
+            with self.subTest(value=value):
+                self.assertFalse(v.is_hex(value, 4))
+
     def test_repeated_challenge(self):
         first = self.verifier.current_challenge()
         self.now += 2

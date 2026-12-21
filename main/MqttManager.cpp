@@ -1,6 +1,9 @@
 #include "fmt/ranges.h"
 #include "config.hpp"
 #include "MqttManager.hpp"
+#ifdef CONFIG_HOMEKEY_SIGNED_MQTT_AUTH
+#include "SignedMqttTopics.hpp"
+#endif
 #include "LockManager.hpp"
 #include "ConfigManager.hpp"
 #include "JsonGuard.hpp"
@@ -79,6 +82,16 @@ bool MqttManager::begin(std::string deviceID) {
         ESP_LOGW(TAG, "MQTT broker host is not configured. MQTT client will not start.");
         return false;
     }
+
+#ifdef CONFIG_HOMEKEY_SIGNED_MQTT_AUTH
+    // Do not connect or dispatch any MQTT messages with a conflicting configuration.
+    const std::string signedTopic = m_mqttConfig.hkTopic + "/signed";
+    if (m_mqttConfig.hkTopic.empty() || m_mqttConfig.hkTopic.find_first_of("+#") != std::string::npos ||
+        signedTopicConflict(m_mqttConfig, signedTopic, signedTopic + "/challenge")) {
+      ESP_LOGE(TAG, "Invalid or conflicting signed HomeKey MQTT topics; MQTT not started");
+      return false;
+    }
+#endif
 
     m_lock_state_changed = AppEventLoop::subscribe(LOCK_EVENT, LOCK_STATE_CHANGED, [&](const uint8_t* data, size_t size){
       if(size == 0 || data == nullptr) return;

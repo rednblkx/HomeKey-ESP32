@@ -1,20 +1,19 @@
 #include "SignedMqttAuth.hpp"
 #ifdef CONFIG_HOMEKEY_SIGNED_MQTT_AUTH
-#include "JsonGuard.hpp"
 #include "esp_log.h"
 #include "esp_wifi.h"
 #include "esp_random.h"
 #include "nvs.h"
 #include <sodium.h>
 #include <algorithm>
+#include <cstdio>
 
 namespace {
 constexpr const char* TAG = "SignedMqttAuth";
-constexpr const char* DOMAIN = "HomeKey-ESP32 signed-auth v1";
-std::string hex(const unsigned char* bytes, size_t size) {
-  std::vector<char> buffer(size * 2 + 1);
-  sodium_bin2hex(buffer.data(), buffer.size(), bytes, size);
-  return std::string(buffer.data(), size * 2);
+constexpr char DOMAIN[] = "HomeKey-ESP32 signed-auth v1";
+template <size_t N>
+void hex(char (&buffer)[N], const unsigned char* bytes) {
+  sodium_bin2hex(buffer, N, bytes, (N - 1) / 2);
 }
 bool validChallenge(const std::string& value) {
   return value.size() == 64 && std::all_of(value.begin(), value.end(), [](char c) {
@@ -67,8 +66,9 @@ bool SignedMqttAuth::begin() {
     ESP_LOGE(TAG, "Signing key unavailable; signed authorization disabled");
     return false;
   }
-  ESP_LOGI(TAG, "Signing public key (pin via trusted console): %s",
-      hex(publicKey.data(), publicKey.size()).c_str());
+  char publicHex[crypto_sign_PUBLICKEYBYTES * 2 + 1];
+  hex(publicHex, publicKey.data());
+  ESP_LOGI(TAG, "Signing public key (pin via trusted console): %s", publicHex);
   return true;
 }
 
@@ -91,22 +91,31 @@ std::string SignedMqttAuth::sign(const std::vector<uint8_t>& issuer,
   std::lock_guard<std::mutex> guard(mutex_);
   if (!ready_ || challenge_.empty() || issuer.size() != 8 ||
     endpoint.size() != 6 || reader.size() != 8) return {};
-  const std::string i = hex(issuer.data(), issuer.size());
-  const std::string e = hex(endpoint.data(), endpoint.size());
-  const std::string r = hex(reader.data(), reader.size());
-  const std::string c = challenge_;
+  char i[17], e[13], r[17];
+  hex(i, issuer.data());
+  hex(e, endpoint.data());
+  hex(r, reader.data());
+  // All fields have validated, fixed-length lowercase hex representations.
+  char message[sizeof(DOMAIN) + 4 + 64 + 16 + 16 + 12];
+  const int messageLen = std::snprintf(message, sizeof(message), "%s\n%s\n%s\n%s\n%s",
+      DOMAIN, challenge_.c_str(), r, i, e);
+  char c[65];
+  std::copy_n(challenge_.c_str(), sizeof(c), c);
   challenge_.clear();
-  const std::string message = std::string(DOMAIN) + "\n" + c + "\n" + r + "\n" + i + "\n" + e;
+  if (messageLen != static_cast<int>(sizeof(message) - 1)) return {};
   std::array<unsigned char, crypto_sign_BYTES> signature{};
   if (crypto_sign_detached(signature.data(), nullptr,
-              reinterpret_cast<const unsigned char*>(message.data()),
-              message.size(), secret_.data()) != 0) return {};
-  return JsonBuilder::object()
-    .addString("challenge", c)
-    .addString("readerId", r)
-    .addString("issuerId", i)
-    .addString("endpointId", e)
-    .addString("signature", hex(signature.data(), signature.size()))
-    .toStringUnformatted();
+      reinterpret_cast<const unsigned char*>(message),
+      messageLen, secret_.data()) != 0) return {};
+  char sig[crypto_sign_BYTES * 2 + 1];
+  hex(sig, signature.data());
+  // Hex-only fields cannot contain JSON escape characters.
+  constexpr char format[] =
+    "{\"challenge\":\"%s\",\"readerId\":\"%s\",\"issuerId\":\"%s\","
+    "\"endpointId\":\"%s\",\"signature\":\"%s\"}";
+  char payload[sizeof(format) - 10 + 64 + 16 + 16 + 12 + crypto_sign_BYTES * 2];
+  const int payloadLen = std::snprintf(payload, sizeof(payload), format, c, r, i, e, sig);
+  if (payloadLen != static_cast<int>(sizeof(payload) - 1)) return {};
+  return std::string(payload, payloadLen);
 }
 #endif

@@ -1,6 +1,5 @@
 """Transport-independent, single-reader HomeKey authorization verifier."""
 import json
-import re
 import secrets
 import time
 
@@ -14,7 +13,8 @@ TTL = 15.0
 
 
 def is_hex(value, length):
-    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{" + str(length) + "}", value) is not None
+    return (isinstance(value, str) and len(value) == length
+            and all(c in "0123456789abcdef" for c in value))
 
 
 def canonical_message(challenge, reader, issuer, endpoint):

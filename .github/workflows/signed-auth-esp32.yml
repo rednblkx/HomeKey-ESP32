@@ -36,6 +36,8 @@ jobs:
           python -m pip install cryptography
           python -m unittest discover -s tests -v
           python -m compileall -q custom_components
+          g++ -std=c++17 -Wall -Wextra -Werror -I ../../main/include tests/test_signed_topics.cpp -o /tmp/test_signed_topics
+          /tmp/test_signed_topics
 
   esp32:
     runs-on: ubuntu-latest
@@ -103,7 +105,7 @@ jobs:
           cp build/merged-binary.bin artifacts/esp32.signed-auth.firmware.factory.bin
           cp build/spiffs.bin artifacts/esp32.signed-auth.littlefs.bin
           printf '%s\n' "$GITHUB_SHA" > artifacts/COMMIT.txt
-          (cd artifacts && sha256sum *.bin > SHA256SUMS.txt)
+          (cd artifacts && sha256sum -- *.bin > SHA256SUMS.txt)
       - name: Upload experimental firmware
         if: matrix.target == 'esp32' && matrix.signed
         uses: actions/upload-artifact@v7
