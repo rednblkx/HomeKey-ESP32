@@ -308,26 +308,11 @@ idf.py monitor
 
 ### Experimental signed MQTT authentication
 
-An opt-in development example for authenticating successful HomeKey events
-with Ed25519 signatures and one-time challenges, including a Home Assistant
-verifier and detailed setup/test instructions. This is intended for isolated
-bench testing and review, not production door control.
-
-**Motivation:** Home Assistant's Mosquitto broker app has an open [ACL
-enforcement issue (#5)](https://github.com/home-assistant/app-mosquitto/issues/5),
-first reported on app 7.0.1 and subsequently reported on 7.1.3. Configured
-topic restrictions may not be enforced. An authenticated MQTT connection
-alone is therefore not a reliable authorization signal for a door unlock.
-This experimental feature adds independent message verification; it does
-not fix the broker or protect other MQTT command paths.
-
-**Hardware validation:** A classic ESP32 + PN532 reader authenticated an iPhone
-Home Key and successfully unlocked an existing eufy FamiLock via the Home
-Assistant verifier in a supervised test. An expired signed message generated
-no new verified event; a fresh tap worked afterward. This is functional
-evidence, not a production security assessment.
-
-See [Signed HomeKey MQTT authentication for Home Assistant](examples/home_assistant_signed_auth/README.md) for installation, benchmark results, limitations and the acceptance checklist.
+Optional Ed25519-signed HomeKey events with a Home Assistant verifier, motivated
+by the [Mosquitto broker app ACL regression](https://github.com/home-assistant/app-mosquitto/issues/5).
+See the [setup and test guide](examples/home_assistant_signed_auth/README.md)
+for the protocol, observed results and limitations. Disabled by default;
+intended for bench testing and review.
 
 ### Contributing
 
@@ -351,7 +336,7 @@ HomeKey-ESP32 is openly developed and maintained by the community. Your support 
 
 ## Credits
 
-- **[@beedub85](https://github.com/beedub85)**: Contributor; HomeKey-to-eufy/Home Assistant integration, project motivation, hardware validation of the signed authentication and physical eufy unlock, and experimental signed MQTT authentication contribution
+- **[@beedub85](https://github.com/beedub85)**: Signed MQTT authentication contribution and hardware validation
 
 - **[@kormax](https://github.com/kormax)**: Reverse-engineered the HomeKey NFC protocol and published the foundational [PoC implementation](https://github.com/kormax/apple-home-key-reader)
 - **[@kupa22](https://github.com/kupa22)**: Researched the HAP (HomeKit Accessory Protocol) side of HomeKey
