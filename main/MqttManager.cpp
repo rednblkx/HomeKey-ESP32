@@ -256,7 +256,9 @@ void MqttManager::onMqttEvent(esp_event_base_t base, int32_t event_id, void* eve
             ESP_LOGD(TAG, "MQTT_EVENT_PUBLISHED: Message published successfully (msg_id=%d)", event->msg_id);
             break;
         case MQTT_EVENT_DATA: {
+#ifdef CONFIG_HOMEKEY_SIGNED_MQTT_AUTH
             if (!event->topic || !event->data) break;
+#endif
             std::string topic(event->topic, event->topic_len);
             std::string data(event->data, event->data_len);
 #ifdef CONFIG_HOMEKEY_SIGNED_MQTT_AUTH
@@ -493,11 +495,12 @@ void MqttManager::publishLockState(const int currentState, const int targetState
 /**
  * @brief Publish a Home Key Tap event to the configured Home Key MQTT topic.
  *
- * Constructs a JSON payload containing hex-encoded identifiers and a "homekey" flag, then publishes it to the configured Home Key topic.
+ * Publishes the legacy JSON event, or a signed event on the /signed topic
+ * when experimental signed authentication is enabled.
  *
- * @param issuerId Byte sequence of the issuer identifier; encoded as an uppercase hex string in the `issuerId` JSON field.
- * @param endpointId Byte sequence of the endpoint identifier; encoded as an uppercase hex string in the `endpointId` JSON field.
- * @param readerId Byte sequence of the reader identifier; encoded as an uppercase hex string in the `readerId` JSON field.
+ * @param issuerId Issuer identifier bytes.
+ * @param endpointId Endpoint identifier bytes.
+ * @param readerId Reader identifier bytes.
  */
 void MqttManager::publishHomeKeyTap(const std::vector<uint8_t>& issuerId, const std::vector<uint8_t>& endpointId, const std::vector<uint8_t>& readerId) {
 #ifdef CONFIG_HOMEKEY_SIGNED_MQTT_AUTH
