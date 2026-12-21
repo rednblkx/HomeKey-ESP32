@@ -85,6 +85,7 @@ jobs:
             -v ${{ github.workspace }}/build:/project/build
             -v ${{ github.workspace }}/managed_components:/project/managed_components
           command: |
+            set -e
             CI=true idf.py build
             if [ "${{ matrix.signed }}" = true ]; then
               grep -qx 'CONFIG_HOMEKEY_SIGNED_MQTT_AUTH=y' sdkconfig
