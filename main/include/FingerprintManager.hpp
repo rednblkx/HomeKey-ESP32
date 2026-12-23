@@ -47,12 +47,13 @@ public:
 
     void registerMatchCallback(std::function<void(uint16_t id, uint16_t score)> cb) { on_match = std::move(cb); }
     void registerNoMatchCallback(std::function<void()> cb) { on_no_match = std::move(cb); }
-    /** Called once per stored finger. `viaButton`: started with the board button, not with requestEnroll(). */
-    void registerEnrolledCallback(std::function<void(uint16_t id, bool viaButton)> cb) { on_enrolled = std::move(cb); }
+    /** Called once per stored finger. `viaButton`: started with the board button, not with requestEnroll().
+     *  Returns false when the assignment could not be saved: the finger is then removed from the sensor again. */
+    void registerEnrolledCallback(std::function<bool(uint16_t id, bool viaButton)> cb) { on_enrolled = std::move(cb); }
     /** Only used for the LED colour: may this slot currently unlock? */
     void registerAllowedCallback(std::function<bool(uint16_t id)> cb) { is_allowed = std::move(cb); }
-    /** Called after every sensor library refresh with the occupied slots. */
-    void registerSlotsCallback(std::function<void(const std::vector<uint16_t>&)> cb) { on_slots = std::move(cb); }
+    /** Called after every sensor library refresh with the occupied slots. Returns false when saving failed. */
+    void registerSlotsCallback(std::function<bool(const std::vector<uint16_t>&)> cb) { on_slots = std::move(cb); }
 
     using Token = std::array<uint8_t, 32>;
     struct PairingStore {
@@ -93,7 +94,9 @@ private:
     static constexpr uint32_t ENROLL_FINGER_TIMEOUT_MS = 15000;
 
     static constexpr uint32_t RECONNECT_FAST_TRIES = 20;     // every 0.5 s, afterwards every 10 s
-    static constexpr uint32_t MAX_COMM_ERRORS = 50;          // consecutive, then the sensor counts as lost
+    static constexpr uint32_t REPLY_TIMEOUT_MS = 1000;       // the manual allows 500 ms for Img2Tz alone
+    static constexpr uint32_t FLASH_TIMEOUT_MS = 3000;       // commands that write the sensor's flash
+    static constexpr uint32_t MAX_COMM_ERRORS = 10;          // consecutive, then the sensor counts as lost
 
     static void task_entry(void* arg);
     void run();
@@ -106,8 +109,8 @@ private:
     uint8_t read_notepad(Token& out);
 
     // --- low level ---
-    uint8_t transact(const uint8_t* payload, size_t len, std::vector<uint8_t>& reply, uint32_t timeout_ms = 300);
-    uint8_t simple(std::initializer_list<uint8_t> payload);
+    uint8_t transact(const uint8_t* payload, size_t len, std::vector<uint8_t>& reply, uint32_t timeout_ms = REPLY_TIMEOUT_MS);
+    uint8_t simple(std::initializer_list<uint8_t> payload, uint32_t timeout_ms = REPLY_TIMEOUT_MS);
     uint8_t verify_password();
     uint8_t gen_img();
     uint8_t img2tz(uint8_t slot);
@@ -115,7 +118,7 @@ private:
     void led(uint8_t control, uint8_t color, uint8_t speed = 0x40, uint8_t count = 0);
 
     // --- flows ---
-    void wait_finger_removed(uint32_t timeout_ms);
+    bool wait_finger_removed(uint32_t timeout_ms);   // false = still there
     bool capture_template(uint8_t slot, uint32_t timeout_ms);
     bool find_free_slot(uint16_t& id);
     void handle_enroll_button();
@@ -128,9 +131,9 @@ private:
 
     std::function<void(uint16_t, uint16_t)> on_match;
     std::function<void()> on_no_match;
-    std::function<void(uint16_t, bool)> on_enrolled;
+    std::function<bool(uint16_t, bool)> on_enrolled;
     std::function<bool(uint16_t)> is_allowed;
-    std::function<void(const std::vector<uint16_t>&)> on_slots;
+    std::function<bool(const std::vector<uint16_t>&)> on_slots;
 
     enum class Cmd : uint8_t { None, Enroll, DeleteAll, Refresh, Pair };
     mutable std::mutex m_mx;

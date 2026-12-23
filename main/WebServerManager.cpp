@@ -69,6 +69,13 @@ static inline bool str_ends_with(const char *str, const char *suffix) {
   return lenstr >= lensuf && memcmp(str + lenstr - lensuf, suffix, lensuf) == 0;
 }
 
+// Browsers attach the login to requests from foreign pages too; this type forces a CORS preflight, which fails.
+static bool isJsonRequest(httpd_req_t *req) {
+  char ctype[40] = {0};
+  return httpd_req_get_hdr_value_str(req, "Content-Type", ctype, sizeof(ctype)) == ESP_OK &&
+         std::string_view(ctype).starts_with("application/json");
+}
+
 inline std::optional<std::string> check_pin_reassignment(uint8_t incoming_pin,
                                                          uint8_t current_pin,
                                                          const std::string& key,
@@ -1011,6 +1018,10 @@ esp_err_t WebServerManager::handleSaveConfig(httpd_req_t *req) {
     return ESP_OK;
   }
 
+  if (!isJsonRequest(req)) {
+    return sendJsonError(req, "Content-Type must be application/json", "415 Unsupported Media Type");
+  }
+
   char query[256], type_param[64];
   if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
       httpd_query_key_value(query, "type", type_param, sizeof(type_param)) != ESP_OK) {
@@ -1188,6 +1199,26 @@ bool WebServerManager::validateRequest(httpd_req_t *req, cJSON *currentData, cJS
       (readerTypeItem && cJSON_IsNumber(readerTypeItem))
           ? static_cast<uint8_t>(readerTypeItem->valueint)
           : getInstance(req)->m_configManager.getConfig<espConfig::misc_config_t>().nfcReaderType;
+
+  // Turning the fingerprint reader on claims its pins even when their numbers do not change.
+  if (cJSON_IsTrue(cJSON_GetObjectItem(obj, "fingerprintEnabled")) &&
+      !cJSON_IsTrue(cJSON_GetObjectItem(currentData, "fingerprintEnabled"))) {
+    for (const char *key : {"fingerprintTxPin", "fingerprintRxPin", "fingerprintEnrollPin"}) {
+      const cJSON *item = cJSON_GetObjectItem(obj, key);
+      if (!item) item = cJSON_GetObjectItem(currentData, key);
+      if (!cJSON_IsNumber(item) || item->valueint < 0 || item->valueint >= 255) continue;   // range: checked below
+      const uint8_t pin = static_cast<uint8_t>(item->valueint);
+      std::optional<std::string> error;
+      if (!GPIO_IS_VALID_GPIO(pin) || (key == std::string_view("fingerprintTxPin") && !GPIO_IS_VALID_OUTPUT_GPIO(pin)))
+        error = "is not a usable GPIO";
+      else
+        error = check_pin_reassignment(pin, 255, key, -1, overrideStrapping, effectiveReaderType);
+      if (error) {
+        sendJsonError(req, std::to_string(pin) + " for \"" + key + "\" " + *error + ".");
+        return false;
+      }
+    }
+  }
 
   cJSON *it = obj->child;
   while (it) {
@@ -1458,10 +1489,7 @@ esp_err_t WebServerManager::handlePeopleAction(httpd_req_t *req) {
   if (!peopleUnlocked(instance->m_configManager.getConfig<espConfig::misc_config_t>())) {
     return sendJsonError(req, "Nur mit aktiver Web-Anmeldung und eigenem Passwort (Misc > Security)", "403 Forbidden");
   }
-  // Browsers attach the login to requests from foreign pages too; this type forces a CORS preflight, which fails.
-  char ctype[40] = {0};
-  if (httpd_req_get_hdr_value_str(req, "Content-Type", ctype, sizeof(ctype)) != ESP_OK ||
-      !std::string_view(ctype).starts_with("application/json")) {
+  if (!isJsonRequest(req)) {
     return sendJsonError(req, "Content-Type application/json erwartet", "415 Unsupported Media Type");
   }
   PeopleManager *pm = PeopleManager::instance();

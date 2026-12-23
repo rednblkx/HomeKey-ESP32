@@ -29,12 +29,13 @@ public:
     ~PeopleManager();
     static PeopleManager* instance();
 
-    /** Loads the model and subscribes to NFC events. */
+    /** Loads the model and subscribes to NFC events. instance() returns this object only afterwards. */
     void begin();
     /** Registers the callbacks. Call before FingerprintManager::begin(). */
     void bindFingerprint(FingerprintManager& fp);
     /** Makes the sensor available to the web API. Call only after begin() succeeded. */
     void setFingerprint(FingerprintManager* fp) { m_fp = fp; }
+    /** Call before begin(). */
     void registerUnlockCallback(UnlockFn fn) { m_unlock = std::move(fn); }
 
     /** Decision for a matched finger. Only slots assigned to an enabled person unlock. */
@@ -48,6 +49,8 @@ public:
     bool learnTag(const std::vector<uint8_t>& uid);
     /** Home Key decision: only endpoints assigned to an enabled person unlock. */
     bool authorizeHomeKey(const std::vector<uint8_t>& endpointId);
+    /** Publishes an accepted Home Key tap. `opens`: this tap unlocks (it may also lock, a tap toggles). */
+    void reportHomeKey(const std::vector<uint8_t>& endpointId, bool opens);
 
     /** Full state for the web UI. `canModify` tells the UI whether write actions are permitted. */
     std::string listJson(bool canModify);
@@ -61,18 +64,21 @@ private:
     enum class Learn : uint8_t { None, Tag, HomeKey };   // fingers are tracked via m_finger_pid
 
     void load();
-    void save();                                   // caller holds m_mx
+    /** Caller holds m_mx. False = nothing was stored; roll back or set m_dirty. */
+    [[nodiscard]] bool save();
+    bool saveOrRestore(people::Model&& before);    // caller holds m_mx
     void expireLearn();                            // caller holds m_mx
     void onNfcTap(const uint8_t* data, size_t size);
-    void onFingerEnrolled(uint16_t slot, bool viaButton);
+    bool onFingerEnrolled(uint16_t slot, bool viaButton);
     bool isFingerAllowed(uint16_t slot) const;
-    void onFingerSlots(const std::vector<uint16_t>& slots);
+    bool onFingerSlots(const std::vector<uint16_t>& slots);
     std::optional<FingerprintManager::Token> loadToken() const;
     bool saveToken(const FingerprintManager::Token& token);
-    void publishAccess(const std::string& person, const char* method, const std::string& label, bool allowed);
+    void publishAccess(const std::string& person, const char* method, const std::string& label, bool allowed, bool opens);
 
     mutable std::mutex m_mx;
     people::Model m_model;
+    bool m_dirty = false;            // m_model holds changes that could not be stored yet
     std::atomic<FingerprintManager*> m_fp{nullptr};
     UnlockFn m_unlock;
 
@@ -87,5 +93,5 @@ private:
     std::string m_learn_result;
 
     AppEventLoop::SubscriptionHandle m_nfc_sub;
-    static PeopleManager* s_instance;
+    static std::atomic<PeopleManager*> s_instance;
 };

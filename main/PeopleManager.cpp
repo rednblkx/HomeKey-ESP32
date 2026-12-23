@@ -12,12 +12,14 @@
 using people::Access;
 using people::CredType;
 
-PeopleManager* PeopleManager::s_instance = nullptr;
+std::atomic<PeopleManager*> PeopleManager::s_instance{nullptr};
 
 namespace {
 constexpr const char* NVS_NS = "people";
 constexpr const char* NVS_KEY = "db";
 constexpr const char* NVS_KEY_TOKEN = "fp_token";
+constexpr size_t MAX_DB_BYTES = 16384;
+constexpr const char* SAVE_FAILED = "Speichern fehlgeschlagen, bitte wiederholen";
 
 const char* typeName(CredType t) {
     switch (t) {
@@ -66,7 +68,7 @@ const char* stateName(FingerprintManager::EnrollState s) {
 }
 }  // namespace
 
-PeopleManager::PeopleManager() { s_instance = this; }
+PeopleManager::PeopleManager() = default;
 PeopleManager::~PeopleManager() {
     if (s_instance == this) s_instance = nullptr;
 }
@@ -79,7 +81,7 @@ void PeopleManager::load() {
     nvs_handle handle;
     if (nvs_open(NVS_NS, NVS_READONLY, &handle) != ESP_OK) return;
     size_t len = 0;
-    if (nvs_get_blob(handle, NVS_KEY, nullptr, &len) == ESP_OK && len > 0 && len < 16384) {
+    if (nvs_get_blob(handle, NVS_KEY, nullptr, &len) == ESP_OK && len > 0 && len < MAX_DB_BYTES) {
         std::string text(len, '\0');
         if (nvs_get_blob(handle, NVS_KEY, text.data(), &len) == ESP_OK) {
             text.resize(len);
@@ -90,15 +92,24 @@ void PeopleManager::load() {
     ESP_LOGI(TAG, "Loaded %u people.", (unsigned)m_model.all().size());
 }
 
-void PeopleManager::save() {
+bool PeopleManager::save() {
     const std::string text = m_model.serialize();
+    if (text.size() >= MAX_DB_BYTES) { ESP_LOGE(TAG, "People data too big: %u bytes.", (unsigned)text.size()); return false; }
     nvs_handle handle;
     esp_err_t err = nvs_open(NVS_NS, NVS_READWRITE, &handle);
-    if (err != ESP_OK) { ESP_LOGE(TAG, "NVS open failed: %d", err); return; }
+    if (err != ESP_OK) { ESP_LOGE(TAG, "NVS open failed: %d", err); return false; }
     err = nvs_set_blob(handle, NVS_KEY, text.data(), text.size());
     if (err == ESP_OK) err = nvs_commit(handle);
     nvs_close(handle);
-    if (err != ESP_OK) ESP_LOGE(TAG, "Saving people failed: %d", err);
+    if (err != ESP_OK) { ESP_LOGE(TAG, "Saving people failed: %d", err); return false; }
+    m_dirty = false;
+    return true;
+}
+
+bool PeopleManager::saveOrRestore(people::Model&& before) {
+    if (save()) return true;
+    m_model = std::move(before);
+    return false;
 }
 
 std::optional<FingerprintManager::Token> PeopleManager::loadToken() const {
@@ -134,11 +145,12 @@ void PeopleManager::begin() {
     load();
     m_nfc_sub = AppEventLoop::subscribe(NFC_EVENT, NFC_TAP_EVENT,
                                         [this](const uint8_t* d, size_t n) { onNfcTap(d, n); });
+    s_instance = this;   // only now: an earlier change from the web UI would overwrite the stored people
 }
 
 void PeopleManager::bindFingerprint(FingerprintManager& fp) {
-    fp.registerEnrolledCallback([this](uint16_t slot, bool viaButton) { onFingerEnrolled(slot, viaButton); });
-    fp.registerSlotsCallback([this](const std::vector<uint16_t>& s) { onFingerSlots(s); });
+    fp.registerEnrolledCallback([this](uint16_t slot, bool viaButton) { return onFingerEnrolled(slot, viaButton); });
+    fp.registerSlotsCallback([this](const std::vector<uint16_t>& s) { return onFingerSlots(s); });
     fp.registerAllowedCallback([this](uint16_t slot) { return isFingerAllowed(slot); });
     fp.registerPairingStore({
         .load = [this] { return loadToken(); },
@@ -154,20 +166,26 @@ void PeopleManager::bindFingerprint(FingerprintManager& fp) {
 
 // ---------------------------------------------------------------- fingers
 
-void PeopleManager::onFingerEnrolled(uint16_t slot, bool viaButton) {
+bool PeopleManager::onFingerEnrolled(uint16_t slot, bool viaButton) {
     {
         std::lock_guard<std::mutex> lock(m_mx);
         // The board button never assigns to a person, whatever was started in the web UI before.
         const uint16_t pid = viaButton ? 0 : m_finger_pid;
         const std::string label = viaButton || m_finger_label.empty() ? "Finger " + std::to_string(slot) : m_finger_label;
+        people::Model before = m_model;
         const std::string err = m_model.assignNewFinger(pid, slot, label);
         if (!err.empty()) ESP_LOGW(TAG, "Could not assign finger %u: %s", slot, err.c_str());
-        save();
+        if (!saveOrRestore(std::move(before))) {
+            m_model.removeCredential(CredType::Finger, std::to_string(slot));   // a stale owner must not pass on rights
+            m_dirty = true;
+            return false;
+        }
     }
     EventFingerprint f{.id = slot, .score = 0};
     std::vector<uint8_t> d;
     alpaca::serialize(f, d);
     AppEventLoop::publish(FINGERPRINT_EVENT, FINGERPRINT_ENROLLED, d.data(), d.size());
+    return true;
 }
 
 bool PeopleManager::isFingerAllowed(uint16_t slot) const {
@@ -175,7 +193,7 @@ bool PeopleManager::isFingerAllowed(uint16_t slot) const {
     return m_model.decide(CredType::Finger, std::to_string(slot)) == Access::Allowed;
 }
 
-void PeopleManager::onFingerSlots(const std::vector<uint16_t>& slots) {
+bool PeopleManager::onFingerSlots(const std::vector<uint16_t>& slots) {
     std::lock_guard<std::mutex> lock(m_mx);
     bool changed = m_model.pruneFingers(slots) > 0;
     for (uint16_t slot : slots) {
@@ -184,7 +202,9 @@ void PeopleManager::onFingerSlots(const std::vector<uint16_t>& slots) {
         std::string err = m_model.addCredential(m_model.unassigned(), CredType::Finger, id, "Finger " + id, true);
         if (err.empty()) changed = true;
     }
-    if (changed) save();
+    if (!changed && !m_dirty) return true;
+    m_dirty = !save();   // the sensor is right, so keep the change and store it next time
+    return !m_dirty;
 }
 
 bool PeopleManager::authorizeFinger(uint16_t slot, std::string& who) {
@@ -204,7 +224,7 @@ bool PeopleManager::authorizeFinger(uint16_t slot, std::string& who) {
         label = c->label;
         allowed = p->enabled && c->canUnlock;
     }
-    publishAccess(who, "finger", label, allowed);
+    publishAccess(who, "finger", label, allowed, allowed);
     if (!allowed) ESP_LOGW(TAG, "Finger %u of '%s' is blocked.", slot, who.c_str());
     return allowed;
 }
@@ -219,12 +239,13 @@ PeopleManager::HomeKeyTap PeopleManager::handleHomeKeyTap(const std::vector<uint
         expireLearn();
         const int64_t now = esp_timer_get_time();
         if (m_learn == Learn::HomeKey) {
-            const std::string err = m_model.addCredential(m_learn_pid, CredType::HomeKey, id, m_learn_label, true);
+            people::Model before = m_model;
+            std::string err = m_model.addCredential(m_learn_pid, CredType::HomeKey, id, m_learn_label, true);
+            if (err.empty() && !saveOrRestore(std::move(before))) err = SAVE_FAILED;
             m_learn = Learn::None;
             m_learn_result = err.empty() ? "Home Key gespeichert" : err;
             m_learned_hk = id;
             m_learned_hk_until = now + LEARNED_GRACE_US;
-            if (err.empty()) save();
             return HomeKeyTap::Learned;
         }
         // The phone may still lie on the reader: do not open the door with the learning tap.
@@ -236,11 +257,11 @@ PeopleManager::HomeKeyTap PeopleManager::handleHomeKeyTap(const std::vector<uint
             ESP_LOGW(TAG, "Home Key %s is not assigned to a person, denying.", id.c_str());
             return HomeKeyTap::Denied;
         }
-        if (p->enabled && c->canUnlock) return HomeKeyTap::Allowed;   // reported by onNfcTap()
+        if (p->enabled && c->canUnlock) return HomeKeyTap::Allowed;   // reported by reportHomeKey()
         who = p->name;
         label = c->label;
     }
-    publishAccess(who, "homekey", label, false);
+    publishAccess(who, "homekey", label, false, false);
     return HomeKeyTap::Denied;
 }
 
@@ -250,10 +271,11 @@ bool PeopleManager::learnTag(const std::vector<uint8_t>& uid) {
     expireLearn();
     if (m_learn != Learn::Tag) return false;
     // Tags start blocked, see class comment.
-    const std::string err = m_model.addCredential(m_learn_pid, CredType::Tag, people::Model::toHex(uid), m_learn_label, false);
+    people::Model before = m_model;
+    std::string err = m_model.addCredential(m_learn_pid, CredType::Tag, people::Model::toHex(uid), m_learn_label, false);
+    if (err.empty() && !saveOrRestore(std::move(before))) err = SAVE_FAILED;
     m_learn = Learn::None;
     m_learn_result = err.empty() ? "Tag gespeichert" : err;
-    if (err.empty()) save();
     return true;
 }
 
@@ -269,6 +291,20 @@ bool PeopleManager::authorizeHomeKey(const std::vector<uint8_t>& endpointId) {
     return p->enabled && c->canUnlock;
 }
 
+void PeopleManager::reportHomeKey(const std::vector<uint8_t>& endpointId, bool opens) {
+    std::string who, label;
+    {
+        std::lock_guard<std::mutex> lock(m_mx);
+        const people::Credential* c = nullptr;
+        const people::Person* p = m_model.findByCredential(CredType::HomeKey, people::Model::toHex(endpointId), &c);
+        if (!p) return;
+        who = p->name;
+        label = c->label;
+    }
+    publishAccess(who, "homekey", label, true, opens);
+}
+
+// Tags only. Home Keys are decided and reported by LockManager.
 void PeopleManager::onNfcTap(const uint8_t* data, size_t size) {
     if (size == 0 || data == nullptr) return;
     std::span<const uint8_t> payload(data, size);
@@ -276,21 +312,10 @@ void PeopleManager::onNfcTap(const uint8_t* data, size_t size) {
     NfcEvent ev = alpaca::deserialize<NfcEvent>(payload, ec);
     if (ec) return;
 
-    CredType type;
-    std::string id;
-    if (ev.type == TAG_TAP) {
-        EventTagTap t = alpaca::deserialize<EventTagTap>(ev.data, ec);
-        if (ec) return;
-        type = CredType::Tag;
-        id = people::Model::toHex(t.uid);
-    } else if (ev.type == HOMEKEY_TAP) {
-        EventHKTap h = alpaca::deserialize<EventHKTap>(ev.data, ec);
-        if (ec || !h.status) return;
-        type = CredType::HomeKey;
-        id = people::Model::toHex(h.endpointId);
-    } else {
-        return;
-    }
+    if (ev.type != TAG_TAP) return;
+    EventTagTap t = alpaca::deserialize<EventTagTap>(ev.data, ec);
+    if (ec) return;
+    const std::string id = people::Model::toHex(t.uid);
 
     std::string who, label;
     bool known = false, allowed = false;
@@ -298,7 +323,7 @@ void PeopleManager::onNfcTap(const uint8_t* data, size_t size) {
         std::lock_guard<std::mutex> lock(m_mx);
         expireLearn();
         const people::Credential* c = nullptr;
-        const people::Person* p = m_model.findByCredential(type, id, &c);
+        const people::Person* p = m_model.findByCredential(CredType::Tag, id, &c);
         if (p) {
             known = true;
             who = p->name;
@@ -307,12 +332,12 @@ void PeopleManager::onNfcTap(const uint8_t* data, size_t size) {
         }
     }
     if (!known) return;
-    publishAccess(who, typeName(type), label, allowed);
-    if (type == CredType::Tag && allowed && m_unlock) m_unlock(who, "tag");
+    publishAccess(who, "tag", label, allowed, allowed);
+    if (allowed && m_unlock) m_unlock(who, "tag");
 }
 
-void PeopleManager::publishAccess(const std::string& person, const char* method, const std::string& label, bool allowed) {
-    EventPersonAccess e{.person = person, .method = method, .label = label, .allowed = allowed};
+void PeopleManager::publishAccess(const std::string& person, const char* method, const std::string& label, bool allowed, bool opens) {
+    EventPersonAccess e{.person = person, .method = method, .label = label, .allowed = allowed, .opens = opens};
     std::vector<uint8_t> d;
     alpaca::serialize(e, d);
     AppEventLoop::publish(PEOPLE_EVENT, PERSON_ACCESS, d.data(), d.size());
@@ -376,6 +401,7 @@ bool PeopleManager::handleAction(cJSON* body, std::string& error) {
 
     std::lock_guard<std::mutex> lock(m_mx);
     expireLearn();
+    people::Model before = m_model;
 
     if (a == "add_person") {
         if (!name) { error = "Name fehlt"; return false; }
@@ -401,6 +427,11 @@ bool PeopleManager::handleAction(cJSON* body, std::string& error) {
         }
         std::vector<people::Credential> removed;
         error = m_model.removePerson(pid, &removed);
+        if (m_learn != Learn::None && m_learn_pid == pid) {
+            m_learn = Learn::None;
+            m_learn_result = "Person geloescht, nichts gespeichert";
+        }
+        if (m_finger_pid == pid) m_finger_pid = 0;     // a running enrolment ends up unassigned
     } else if (a == "rename_credential") {
         if (!hasType || !id || !label) { error = "Angaben fehlen"; return false; }
         error = m_model.updateCredential(type, id, std::string(label), std::nullopt);
@@ -459,6 +490,6 @@ bool PeopleManager::handleAction(cJSON* body, std::string& error) {
     }
 
     if (!error.empty()) return false;
-    save();
+    if (!saveOrRestore(std::move(before))) { error = SAVE_FAILED; return false; }
     return true;
 }

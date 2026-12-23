@@ -137,9 +137,9 @@ uint8_t FingerprintManager::transact(const uint8_t* payload, size_t len, std::ve
     }
 }
 
-uint8_t FingerprintManager::simple(std::initializer_list<uint8_t> payload) {
+uint8_t FingerprintManager::simple(std::initializer_list<uint8_t> payload, uint32_t timeout_ms) {
     std::vector<uint8_t> reply;
-    return transact(payload.begin(), payload.size(), reply);
+    return transact(payload.begin(), payload.size(), reply, timeout_ms);
 }
 
 uint8_t FingerprintManager::verify_password() {
@@ -166,13 +166,14 @@ void FingerprintManager::led(uint8_t control, uint8_t color, uint8_t speed, uint
 
 // -------------------------------------------------------------------- flows
 
-void FingerprintManager::wait_finger_removed(uint32_t timeout_ms) {
+bool FingerprintManager::wait_finger_removed(uint32_t timeout_ms) {
     const int64_t deadline = now_ms() + timeout_ms;
     int clear = 0;
     while (m_running && now_ms() < deadline && clear < 3) {
         clear = (gen_img() == grow::CONF_NO_FINGER) ? clear + 1 : 0;
         sleep_ms(60);
     }
+    return clear >= 3;
 }
 
 /** Waits for a finger and converts it into the given character buffer (1 or 2). */
@@ -220,7 +221,7 @@ bool FingerprintManager::pair() {
     esp_fill_random(token.data(), token.size());
     std::vector<uint8_t> payload{grow::CMD_WRITE_NOTEPAD, 0x00}, reply;
     payload.insert(payload.end(), token.begin(), token.end());
-    if (transact(payload.data(), payload.size(), reply, 1000) != grow::CONF_OK ||
+    if (transact(payload.data(), payload.size(), reply, FLASH_TIMEOUT_MS) != grow::CONF_OK ||
         read_notepad(back) != grow::CONF_OK || back != token) {
         ESP_LOGE(TAG, "Pairing failed: the sensor did not store the token.");
         return false;
@@ -317,7 +318,7 @@ bool FingerprintManager::enroll(bool via_button) {
         }
     }
     if (ok) {
-        const uint8_t c = simple({grow::CMD_STORE, 1, uint8_t(id >> 8), uint8_t(id)});
+        const uint8_t c = simple({grow::CMD_STORE, 1, uint8_t(id >> 8), uint8_t(id)}, FLASH_TIMEOUT_MS);
         if (c != grow::CONF_OK) {
             ESP_LOGE(TAG, "Enroll: storing failed (0x%02X).", c);
             fail = "Speichern im Sensor fehlgeschlagen";
@@ -325,10 +326,15 @@ bool FingerprintManager::enroll(bool via_button) {
         }
     }
     wait_finger_removed(3000);
+    if (ok && on_enrolled && !on_enrolled(id, via_button)) {   // assign before the UI sees "Done"
+        ESP_LOGE(TAG, "Enroll: assignment not saved, removing slot %u again.", id);
+        simple({grow::CMD_DELETE_CHAR, uint8_t(id >> 8), uint8_t(id), 0x00, 0x01}, FLASH_TIMEOUT_MS);
+        fail = "Speichern fehlgeschlagen, Finger verworfen";
+        ok = false;
+    }
     if (ok) {
         ESP_LOGI(TAG, "Enroll: stored as slot %u.", id);
         led(grow::LED_FLASHING, grow::LED_BLUE, 0x20, 3);
-        if (on_enrolled) on_enrolled(id, via_button);   // assign before the UI sees "Done"
         set_status(EnrollState::Done, "Gespeichert", id);
     } else {
         led(grow::LED_FLASHING, grow::LED_RED, 0x20, 3);
@@ -341,12 +347,12 @@ bool FingerprintManager::enroll(bool via_button) {
 }
 
 void FingerprintManager::delete_all() {
-    const uint8_t c = simple({grow::CMD_EMPTY});
+    const uint8_t c = simple({grow::CMD_EMPTY}, FLASH_TIMEOUT_MS);
     ESP_LOGW(TAG, "Deleted ALL fingerprints (result 0x%02X).", c);
     // Drop the slot -> person assignments right away: a finger enrolled later reuses these slots.
     if (c == grow::CONF_OK) {
-        if (on_slots) on_slots({});
-        if (!m_trusted) pair();   // empty sensor, no assignments left: safe to adopt
+        const bool dropped = !on_slots || on_slots({});
+        if (!m_trusted && dropped) pair();   // empty sensor, no assignments left: safe to adopt
     } else {
         refresh_slots();
     }
@@ -403,7 +409,7 @@ void FingerprintManager::handle_commands() {
         deletes.swap(m_deletes);
     }
     for (uint16_t slot : deletes) {
-        const uint8_t c = simple({grow::CMD_DELETE_CHAR, uint8_t(slot >> 8), uint8_t(slot), 0x00, 0x01});
+        const uint8_t c = simple({grow::CMD_DELETE_CHAR, uint8_t(slot >> 8), uint8_t(slot), 0x00, 0x01}, FLASH_TIMEOUT_MS);
         ESP_LOGI(TAG, "Deleted slot %u (result 0x%02X).", slot, c);
     }
     if (!deletes.empty()) refresh_slots();
@@ -412,8 +418,9 @@ void FingerprintManager::handle_commands() {
         case Cmd::DeleteAll: delete_all(); break;
         case Cmd::Refresh: refresh_slots(); break;
         case Cmd::Pair:
-            if (on_slots) on_slots({});   // drop every assignment first
-            if (pair()) refresh_slots();  // what the sensor holds shows up as unassigned = blocked
+            // Drop every assignment first, and only go on when that is stored: old assignments together
+            // with a new token would let the slots of the new sensor in after a reboot.
+            if ((!on_slots || on_slots({})) && pair()) refresh_slots();  // what the sensor holds shows up as unassigned = blocked
             else set_status(EnrollState::Failed, "Koppeln fehlgeschlagen");
             break;
         case Cmd::None: break;
@@ -489,6 +496,7 @@ void FingerprintManager::poll() {
     uint8_t failures = 0;
     int64_t lockout_until = 0;
     uint32_t comm_errors = 0;
+    int resting = -1;   // slot that already matched and has not been lifted: one touch, one match
 
     while (m_running) {
         handle_commands();
@@ -506,9 +514,15 @@ void FingerprintManager::poll() {
             continue;
         }
         comm_errors = 0;
-        if (c != grow::CONF_OK) { sleep_ms(100); continue; }  // 0x02 = no finger
+        if (c != grow::CONF_OK) {
+            if (c == grow::CONF_NO_FINGER) resting = -1;
+            sleep_ms(100);
+            continue;
+        }
 
-        if (img2tz(1) != grow::CONF_OK) {  // smudged / partial image: just try again
+        if (const uint8_t t = img2tz(1); t != grow::CONF_OK) {  // smudged / partial image: just try again
+            // A wet or dirty sensor may never report "no finger"; do not ignore the owner for that.
+            if (t != grow::CONF_LOCAL_TIMEOUT && t != grow::CONF_LOCAL_BAD_REPLY) resting = -1;
             sleep_ms(300);
             continue;
         }
@@ -516,6 +530,7 @@ void FingerprintManager::poll() {
         const uint8_t s = search(1, id, score);
         if (s == grow::CONF_OK) {
             failures = 0;
+            if (int(id) == resting) { sleep_ms(250); continue; }
             if (check_identity() != Identity::Ours) {   // a quickly swapped sensor never lost the connection
                 ESP_LOGW(TAG, "Match from a sensor that is not ours, denying.");
                 led(grow::LED_FLASHING, grow::LED_RED, 0x20, 3);
@@ -526,7 +541,7 @@ void FingerprintManager::poll() {
             if (is_allowed && !is_allowed(id)) led(grow::LED_FLASHING, grow::LED_RED, 0x20, 3);
             else led(grow::LED_ON, grow::LED_BLUE);
             if (on_match) on_match(id, score);
-            wait_finger_removed(3000);
+            resting = wait_finger_removed(3000) ? -1 : int(id);
             led(grow::LED_OFF, grow::LED_BLUE);
         } else if (s == grow::CONF_NOT_FOUND) {
             ESP_LOGI(TAG, "Unknown fingerprint.");

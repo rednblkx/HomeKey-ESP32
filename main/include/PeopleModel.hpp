@@ -104,6 +104,7 @@ public:
     std::string name;
     if (auto e = cleanName(rawName, name); !e.empty()) return e;
     if (name == UNASSIGNED) return "Dieser Name ist reserviert";
+    if (nameTaken_(name, 0)) return "Diesen Namen gibt es schon";
     if (people_.size() >= MAX_PEOPLE) return "Zu viele Personen";
     Person p;
     p.pid = nextPid_();
@@ -119,6 +120,7 @@ public:
     std::string name;
     if (auto e = cleanName(rawName, name); !e.empty()) return e;
     if (name == UNASSIGNED || p->name == UNASSIGNED) return "Dieser Name ist reserviert";
+    if (nameTaken_(name, pid)) return "Diesen Namen gibt es schon";
     p->name = name;
     return "";
   }
@@ -293,10 +295,19 @@ private:
     for (auto& p : people_) if (p.pid == pid) return &p;
     return nullptr;
   }
-  uint16_t nextPid_() const {
-    uint16_t m = 0;
-    for (const auto& p : people_) m = std::max(m, p.pid);
-    return uint16_t(m + 1);
+  uint16_t lastPid_ = 0;
+  /** Never hands out the id of a person deleted since boot: a stale page or running learn mode must not hit somebody else. */
+  uint16_t nextPid_() {
+    for (const auto& p : people_) lastPid_ = std::max(lastPid_, p.pid);
+    do { ++lastPid_; } while (lastPid_ == 0 || find(lastPid_));   // wraps after 65535
+    return lastPid_;
+  }
+  bool nameTaken_(const std::string& name, uint16_t exceptPid) const {
+    const auto lower = [](char ch) { return ch >= 'A' && ch <= 'Z' ? char(ch + 32) : ch; };
+    return std::any_of(people_.begin(), people_.end(), [&](const Person& p) {
+      return p.pid != exceptPid && std::equal(p.name.begin(), p.name.end(), name.begin(), name.end(),
+                                              [&](char a, char b) { return lower(a) == lower(b); });
+    });
   }
   static std::string cleanName(const std::string& raw, std::string& out) {
     size_t a = 0, b = raw.size();

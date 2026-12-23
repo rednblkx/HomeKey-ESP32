@@ -153,11 +153,11 @@ void HomeKitLock::initFingerprint() {
     const auto& miscConfig = m_configManager.getConfig<espConfig::misc_config_t>();
     // The people registry also serves NFC tags, so it exists even without a fingerprint sensor.
     m_people = std::make_unique<PeopleManager>();
-    m_people->begin();
     m_people->registerUnlockCallback([this](const std::string& person, const char* method) {
         unlockFor(method);
         ESP_LOGI(TAG, "Access by '%s' via %s.", person.c_str(), method);
     });
+    m_people->begin();
     if (!miscConfig.fingerprintEnabled) {
         return;
     }
@@ -209,14 +209,13 @@ void HomeKitLock::initializeETH() {
  */
 void HomeKitLock::begin() {
     initKeypad();
-    initFingerprint();
     m_lock_state_changed = AppEventLoop::subscribe(LOCK_EVENT, LOCK_STATE_CHANGED, [&](const uint8_t* data, size_t size){
         if(size == 0 || data == nullptr) return;
         std::span<const uint8_t> payload(data, size);
         std::error_code ec;
         EventLockState s = alpaca::deserialize<EventLockState>(payload, ec);
         if(ec) { ESP_LOGE(TAG, "Failed to deserialize EventLockState event: %s", ec.message().c_str()); return; }
-        ESP_LOGI(TAG, "Received lock state event: %d -> %d", m_lockTargetState->getVal(), s.targetState);
+        ESP_LOGI(TAG, "Received lock state event: target %d", s.targetState);
         updateLockState(s.currentState, s.targetState);
     });
     const auto& miscConfig = m_configManager.getConfig<espConfig::misc_config_t>();
@@ -285,6 +284,9 @@ void HomeKitLock::begin() {
       if(miscConfig.proxBatEnabled) {
           new PhysicalLockBatteryService(*this);
       }
+
+    // Last: a finger or tag that is already present would otherwise unlock before the services exist.
+    initFingerprint();
 
     setupDebugCommands();
     
@@ -425,6 +427,7 @@ void HomeKitLock::setupDebugCommands() {
  * @param targetState The desired/target lock state to set (use HAP lock target state values appropriate for the platform).
  */
 void HomeKitLock::updateLockState(int currentState, int targetState) {
+    if (!m_lockCurrentState || !m_lockTargetState) return;   // HomeKit services not created yet
     if (m_lockCurrentState->getNewVal() != currentState) {
         m_lockCurrentState->setVal(currentState);
     }

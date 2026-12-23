@@ -96,7 +96,8 @@ struct EventPersonAccess {
     std::string person;
     std::string method;   // "finger" | "tag" | "homekey"
     std::string label;
-    bool allowed = false;
+    bool allowed = false;  // credential accepted
+    bool opens = false;    // this access unlocks; an accepted Home Key tap may also lock
 };
 
 struct EventFingerprint {

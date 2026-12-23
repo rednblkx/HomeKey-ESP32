@@ -135,6 +135,7 @@ bool MqttManager::begin(std::string deviceID) {
           .addString("method", e.method)
           .addString("label", e.label)
           .addBool("allowed", e.allowed)
+          .addBool("opens", e.opens)
           .toStringUnformatted();
       publish(m_mqttConfig.hkTopic + "/person", json);
     });

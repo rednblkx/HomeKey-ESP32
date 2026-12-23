@@ -44,10 +44,10 @@ public:
     void updateBatteryStatus(uint8_t batteryLevel, bool isLow);
 
 private:
-    SpanCharacteristic* m_lockCurrentState;
-    SpanCharacteristic* m_lockTargetState;
-    SpanCharacteristic* m_statusLowBattery;
-    SpanCharacteristic* m_batteryLevel;
+    SpanCharacteristic* m_lockCurrentState = nullptr;
+    SpanCharacteristic* m_lockTargetState = nullptr;
+    SpanCharacteristic* m_statusLowBattery = nullptr;
+    SpanCharacteristic* m_batteryLevel = nullptr;
 
     LockManager& m_lockManager;
     ConfigManager& m_configManager;

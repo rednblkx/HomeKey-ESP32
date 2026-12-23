@@ -130,6 +130,22 @@ int main() {
     Model full;
     for (size_t i = 0; i < Model::MAX_PEOPLE; ++i) CHECK(full.addPerson("p" + std::to_string(i)).empty());
     CHECK(full.unassigned() != 0);
+    Model names;   // unique names, ids are not reused
+    uint16_t p1 = 0, p2 = 0;
+    CHECK(names.addPerson("Ben", &p1).empty());
+    CHECK(!names.addPerson("ben").empty());
+    CHECK(names.renamePerson(p1, "BEN").empty());
+    CHECK(names.addPerson("Carl", &p2).empty());
+    CHECK(!names.renamePerson(p2, "Ben").empty());
+    CHECK(names.removePerson(p2).empty());
+    uint16_t p3 = 0;
+    CHECK(names.addPerson("Dora", &p3).empty());
+    CHECK(p3 != p2 && p3 != p1);
+    Model wrap;   // ids wrap without 0 or duplicates
+    CHECK(wrap.parse("V1\nP|65535|1|Z\nP|1|1|Y\n"));
+    uint16_t p4 = 0;
+    CHECK(wrap.addPerson("Neu", &p4).empty());
+    CHECK(p4 == 2);
     Model h;
     CHECK(h.addPerson("A", &a).empty());
     CHECK(h.addCredential(h.unassigned(), CredType::Finger, "1", "f", true).empty());

@@ -77,7 +77,7 @@ The server exposes the following categories of endpoints. All are subject to Bas
 ### Configuration Management
 
 *   `GET /config?type=<type>`: Retrieves the current configuration for the specified `type` (`mqtt`, `misc`, `actions`, or `hkinfo`).
-*   `POST /config/save?type=<type>`: Saves a new configuration from the JSON request body for the specified `type`. The server validates the request against the existing schema and triggers necessary application events or a reboot.
+*   `POST /config/save?type=<type>`: Saves a new configuration from the JSON request body for the specified `type`. Requires `Content-Type: application/json`. The server validates the request against the existing schema and triggers necessary application events or a reboot.
 *   `POST /config/clear?type=<type>`: Clears the configuration for the specified `type` and reboots the device.
 *   `GET /eth_get_config`: Retrieves supported Ethernet configurations and presets.
 *   `GET /nfc_get_presets`: Retrieves available NFC GPIO pin presets for different board configurations.
