@@ -21,6 +21,7 @@ constexpr const char* NVS_KEY_TOKEN = "fp_token";
 constexpr size_t MAX_DB_BYTES = 16384;
 constexpr const char* NVS_KEY_BAD = "db_bad";
 constexpr const char* STILL_IN_SENSOR = "Aus der Liste entfernt, aber noch im Sensor (bleibt gesperrt)";
+constexpr const char* UNREADABLE = "Personenliste nicht lesbar, bitte Geraet neu starten";
 constexpr const char* SAVE_FAILED = "Speichern fehlgeschlagen, bitte wiederholen";
 
 const char* typeName(CredType t) {
@@ -143,6 +144,17 @@ std::optional<FingerprintManager::Token> PeopleManager::loadToken() const {
     return t;
 }
 
+bool PeopleManager::neverPaired() const {
+    nvs_handle handle;
+    esp_err_t err = nvs_open(NVS_NS, NVS_READONLY, &handle);
+    if (err == ESP_OK) {
+        size_t len = 0;
+        err = nvs_get_blob(handle, NVS_KEY_TOKEN, nullptr, &len);
+        nvs_close(handle);
+    }
+    return err == ESP_ERR_NVS_NOT_FOUND;
+}
+
 bool PeopleManager::saveToken(const FingerprintManager::Token& token) {
     nvs_handle handle;
     if (nvs_open(NVS_NS, NVS_READWRITE, &handle) != ESP_OK) return false;
@@ -177,9 +189,10 @@ void PeopleManager::bindFingerprint(FingerprintManager& fp) {
         .save = [this](const FingerprintManager::Token& t) { return saveToken(t); },
         .mayAutoPair = [this] {
             // First start only. Once a token exists or fingers are assigned, a person has to confirm.
-            if (loadToken()) return false;
+            // A read error is not a first start: pairing again would lock out every stored finger.
+            if (!neverPaired()) return false;
             std::lock_guard<std::mutex> lock(m_mx);
-            return !m_model.hasAssignedFingers();
+            return !m_unreadable && !m_model.hasAssignedFingers();
         },
     });
 }
@@ -219,6 +232,8 @@ bool PeopleManager::isFingerAllowed(uint16_t slot) const {
 
 bool PeopleManager::onFingerSlots(const std::vector<uint16_t>& slots) {
     std::lock_guard<std::mutex> lock(m_mx);
+    // Assignments we cannot see are still stored. Pairing a new sensor now would hand them to its slots.
+    if (m_unreadable) return false;
     bool changed = m_model.pruneFingers(slots) > 0;
     for (uint16_t slot : slots) {
         const std::string id = std::to_string(slot);
@@ -504,6 +519,7 @@ bool PeopleManager::handleAction(cJSON* body, std::string& error) {
         m_learn_result.clear();
         return true;
     } else if (a == "pair_sensor") {
+        if (m_unreadable) { error = UNREADABLE; return false; }
         if (!fp || !fp->requestPair()) { error = "Sensor nicht verfuegbar oder beschaeftigt"; return false; }
         return true;                                   // assignments are dropped by onFingerSlots()
     } else if (a == "delete_all_fingers") {
@@ -518,7 +534,7 @@ bool PeopleManager::handleAction(cJSON* body, std::string& error) {
 
     if (!error.empty()) return false;
     if (!saveOrRestore(std::move(before))) {
-        error = m_unreadable ? "Personenliste nicht lesbar, bitte Geraet neu starten" : SAVE_FAILED;
+        error = m_unreadable ? UNREADABLE : SAVE_FAILED;
         return false;
     }
     // Only now: a finger that is gone from the sensor cannot be brought back by a retry.

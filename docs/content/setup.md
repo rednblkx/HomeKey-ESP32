@@ -20,6 +20,9 @@ First things first, let's get the brains of your HomeKey-ESP32 onto your compute
 
     More details on OTA updates can be found in the [Updates Guide](../updates).
 
+> [!CAUTION]
+> These releases do not contain the fingerprint reader and the people page. For those, build the image yourself: see "First setup" in `FINGERPRINT.md` in the repository.
+
 ## 2. Connect Your Hardware
 
 Before flashing, you need to connect your NFC module (PN532, PN7161 or ST25R3916) to your ESP32 development board.

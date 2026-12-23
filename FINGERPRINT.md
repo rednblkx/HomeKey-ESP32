@@ -42,14 +42,25 @@ The pin numbers come from the R503 manual. Wire colours differ between suppliers
 GPIO35 has a 470k divider and 1 nF on the board: fine for this sensor, **not** for SPI.
 
 ## First setup
-1. Flash the factory image over USB (`docs/content/setup.md`, chapter 3), with the network cable unplugged.
-2. Join the Wi-Fi `HK_xxxxxx` (password in `docs/content/setup.md`), open `http://192.168.4.1`.
-3. Hardware: reader type PN7161, enter the six NFC pins from the table. Ethernet: enable it, preset "Olimex ESP32-POE". Save, then plug in the network cable.
-4. Open the device in the browser. Under Misc > Security enable web authentication with **your own password**.
-5. Change the two other public default passwords: the **OTA password** (`homespan-ota`, allows new firmware over the network) and the **access point password** (`HomeKey$123$`, the device opens this Wi-Fi when it finds no network).
-6. Misc > "Keypad / Finger": enable the fingerprint reader. The default pins 4 / 35 / 34 match the table. The device reboots.
-7. Page "Personen": add a person, then enrol a finger, a tag and the iPhone. Test each one with the door open.
-8. If the lock state is not fed back (for example a lock driven through Home Assistant), enable "Always Unlock on HomeKey": a finger only unlocks, a Home Key tap toggles and could lock instead.
+There is no ready-made download with the fingerprint reader yet. The releases linked in `docs/content/setup.md` are the original project **without** it, so build the image yourself.
+1. **Build** (needs [ESP-IDF 5.5](https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32/get-started/) and [bun](https://bun.sh)): `git clone --recursive`, then `idf.py build` and `idf.py merge-bin` in the project folder. The result is `build/merged-binary.bin`: firmware and web interface in one file.
+2. **Flash** that file to address `0x0` over USB (`docs/content/setup.md`, chapter 3), with the network cable unplugged. This is for a new board: it also overwrites the settings.
+3. **Join the Wi-Fi** `HK_xxxxxxxx` (password `HomeKey$123$`) and open `http://192.168.4.1`. Write down the eight characters after `HK_`, you need them in step 5.
+4. On the setup page, before you save:
+   - Tab "WiFi & HomeKit": leave the Wi-Fi network empty. Enter your own **"AP New Password"** (8 to 63 characters) and your own HomeKit setup code. The password `HomeKey$123$` is public, and the normal web interface has no field to change it later.
+   - Tab "Hardware": reader type PN7161 and the six NFC pins from the table. Enable Ethernet, preset "Olimex ESP32-POE".
+   - Save. "No IP address" is normal here, the network cable is not plugged in yet. The device restarts.
+5. **Unplug USB, plug in the network cable** and open `http://HK-xxxxxxxx.local` with the characters from step 3 (now with a hyphen). If that does not work, look for the device in the list of your router and open its IP address.
+6. **System > Security:** enable web authentication with **your own password** and save. The device restarts. Keep the password: there is no reset. Without it only a new flash over USB helps, and that deletes people, settings and the HomeKit pairing.
+7. **System > Hardware:** change the **OTA password** (`homespan-ota` is public and allows new firmware over the network).
+8. **System > "Keypad / Finger":** enable the fingerprint reader. The default pins 4 / 35 / 34 match the table. The device restarts.
+9. **Page "Personen":** add a person, then enrol a finger, a tag and the iPhone. Test each one with the door open.
+10. If the lock state is not fed back (for example a lock driven through Home Assistant), enable "Always Unlock on HomeKey" under System > HomeKit: a finger only unlocks, a Home Key tap toggles and could lock instead.
+
+**The setup Wi-Fi is not a fallback for a network failure.** It starts only while neither Ethernet nor Wi-Fi is set up, or when you start it from the web interface. Its page asks for no login, so its password protects the device.
+**Power:** the board supplies about 2 W in total for itself and both modules. Over PoE, watch the log for restarts while you hold an iPhone to the reader.
+**Updates:** always update firmware and web interface together.
+**Reverse proxy:** pass on the original `Host` header including the port, otherwise the device refuses to save (403).
 
 **Always keep a mechanical key.** When the door opens through Home Assistant, a missing network, MQTT broker or Home Assistant means it does not open, although the sensor lights blue. Messages are not repeated later, so the door never opens late.
 
@@ -86,4 +97,4 @@ Groups credentials by person: each person has named fingers, NFC tags and Home K
 The 128 KB web partition (`with_ota.csv`, unchanged) is nearly full: littlefs needs whole 4 KB blocks. With the extra page the zlib output is one block too big. `data/scripts/zopfli.mjs` runs after `vite build` and repacks the `.gz` files with Zopfli (about 4% smaller, same content and features). Zopfli comes with `bun install` (`@gfx/zopfli`), nothing else to install.
 
 ## Build
-`idf.py build` (ESP-IDF >= 5.5). Host tests: `cd test_host && c++ -std=c++20 -I../main/include grow_test.cpp -o grow_test && ./grow_test` (same for `people_test.cpp` and `origin_test.cpp`).
+`idf.py build` (ESP-IDF >= 5.5, builds the web interface too), `idf.py merge-bin` for a single file to flash. Host tests: `cd test_host && c++ -std=c++20 -I../main/include grow_test.cpp -o grow_test && ./grow_test` (same for `people_test.cpp` and `origin_test.cpp`).

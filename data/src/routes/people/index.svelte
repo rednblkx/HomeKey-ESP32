@@ -78,7 +78,7 @@
 		<p>…</p>
 	{:else}
 		{#if !d.canModify}
-			<div class="alert alert-warning">Gesperrt: Erst unter Misc > Security die Web-Anmeldung mit eigenem Passwort aktivieren.</div>
+			<div class="alert alert-warning">Gesperrt: Erst unter System > Security die Web-Anmeldung mit eigenem Passwort aktivieren.</div>
 		{/if}
 		{#if d.canModify && d.fingerprintForeign}
 			<div class="alert alert-error justify-between">

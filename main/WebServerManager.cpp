@@ -1525,7 +1525,7 @@ esp_err_t WebServerManager::handlePeopleAction(httpd_req_t *req) {
   WebServerManager *instance = getInstance(req);
   if (instance && !instance->basicAuth(req)) return sendAuthFailure(req);
   if (!peopleUnlocked(instance->m_configManager.getConfig<espConfig::misc_config_t>())) {
-    return sendJsonError(req, "Nur mit aktiver Web-Anmeldung und eigenem Passwort (Misc > Security)", "403 Forbidden");
+    return sendJsonError(req, "Nur mit aktiver Web-Anmeldung und eigenem Passwort (System > Security)", "403 Forbidden");
   }
   if (!isJsonRequest(req)) {
     return sendJsonError(req, "Content-Type application/json erwartet", "415 Unsupported Media Type");
@@ -1926,7 +1926,9 @@ esp_err_t WebServerManager::handleSaveCaptivePortalConfig(httpd_req_t *req) {
   cJSON_DeleteItemFromObject(obj.get(), "wifiPassword");
 
   cJSON *ethEnabledItem = cJSON_GetObjectItem(obj.get(), "ethernetEnabled");
-  bool ethernetEnabled = (ethEnabledItem && cJSON_IsBool(ethEnabledItem) && cJSON_IsTrue(ethEnabledItem));
+  // The page sends changed fields only: without this one the stored setting stands.
+  bool ethernetEnabled = ethEnabledItem ? cJSON_IsTrue(ethEnabledItem)
+      : instance->m_configManager.getConfig<espConfig::misc_config_t>().ethernetEnabled;
 
   if (!ethernetEnabled && !wifiProvided) {
     httpd_resp_set_status(req, "400 Bad Request");
@@ -1948,6 +1950,18 @@ esp_err_t WebServerManager::handleSaveCaptivePortalConfig(httpd_req_t *req) {
           .addString("error", "Invalid WiFi credentials length")
           .toStringUnformatted();
       httpd_resp_send(req, response.c_str(), HTTPD_RESP_USE_STRLEN);
+      return ESP_FAIL;
+    }
+  }
+
+  // WPA2 needs 8 to 63 characters. With any other password the access point would not start any more.
+  cJSON *apPasswordItem = cJSON_GetObjectItem(obj.get(), "accessPointPassword");
+  if (apPasswordItem && cJSON_IsString(apPasswordItem)) {
+    const size_t len = strlen(apPasswordItem->valuestring);
+    if (len < 8 || len > 63) {
+      httpd_resp_set_status(req, "400 Bad Request");
+      httpd_resp_set_type(req, "application/json");
+      httpd_resp_sendstr(req, "{\"success\":false,\"error\":\"The AP password needs 8 to 63 characters\"}");
       return ESP_FAIL;
     }
   }

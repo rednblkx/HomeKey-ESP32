@@ -73,6 +73,7 @@ private:
     bool isFingerAllowed(uint16_t slot) const;
     bool onFingerSlots(const std::vector<uint16_t>& slots);
     std::optional<FingerprintManager::Token> loadToken() const;
+    bool neverPaired() const;
     bool saveToken(const FingerprintManager::Token& token);
     void publishAccess(const std::string& person, const char* method, const std::string& label, bool allowed, bool opens);
 
