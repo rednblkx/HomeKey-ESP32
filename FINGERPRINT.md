@@ -29,6 +29,9 @@ Web UI: Misc > "Keypad / Finger". The device reboots after saving.
 | Fingerprint TX | 16 | needs the strapping override |
 | Enroll button | 34 | BUT1, 10k pull-up on the board |
 
+PN7161 power: VDD to 3.3 V, **VANT to 5 V**. The firmware configures the module for a 5 V RF supply.
+A finger only unlocks, a Home Key tap toggles. If the lock state is not fed back (for example a lock driven through Home Assistant), enable "Always Unlock", otherwise a tap after a finger may lock the door.
+
 ## Enrolling
 Physical access only: **short press** the enroll button, place the finger, lift, place it again (LED purple, then blue flashing = stored, red = failed).
 A finger enrolled with the button is never assigned to a person: it stays blocked until you assign it in the web UI.
@@ -42,8 +45,9 @@ Groups credentials by person: each person has named fingers, NFC tags and Home K
 - A blocked person (or finger) no longer unlocks. NFC tags can unlock only if "Oeffnen erlauben" is set; new tags start **off** because a UID can be cloned. **Strict:** fingers, tags and Home Key devices unlock only when assigned to an enabled person. A Home Key iPhone that is not assigned is denied: after updating, assign it once ("Home Key", hold the iPhone to the reader). The learning tap does not move the lock.
 - On every known credential an `EventPersonAccess` (person, method, label, allowed) is published on `PEOPLE_EVENT` and logged. It is also published over MQTT to `<auth topic>/person` as `{"person","method","label","allowed"}`, so Home Assistant can react per person (open a door station, unlock another lock). Only act when `allowed` is true.
 - **Security:** the page works only when web authentication is enabled **and** the default password was changed; otherwise it shows nothing and changes nothing. Do this first: while web authentication is off, anyone on the network can change the device settings and could set a password of their own. Without HTTPS the login travels unencrypted. Anyone who can enroll a finger owns a key to the door.
+- **Sensor swap:** the sensor only reports a slot number, so a swapped sensor could claim any slot. On first start the firmware stores a random token in the sensor's notepad and checks it on every connect and before every match counts. A different sensor is blocked until you press "Koppeln" on the page, which drops all finger assignments. This stops a plain swap, not somebody who taps the wires of the original sensor and copies the token. Protect the box against opening.
 - If the sensor is missing or drops out, the firmware keeps trying to reconnect (every 10 s).
-- API: `GET /people_data` (state), `POST /people_data` (`Content-Type: application/json`) with `{"action": ...}` (add_person, rename_person, set_enabled, delete_person, learn_finger, learn_tag, learn_homekey, cancel_learn, rename_credential, set_can_unlock, delete_credential, add_tag, delete_all_fingers). Data lives in NVS namespace `people`.
+- API: `GET /people_data` (state), `POST /people_data` (`Content-Type: application/json`) with `{"action": ...}` (add_person, rename_person, set_enabled, delete_person, learn_finger, learn_tag, learn_homekey, cancel_learn, pair_sensor, rename_credential, set_can_unlock, delete_credential, add_tag, delete_all_fingers). Data lives in NVS namespace `people`.
 
 ## Case
 `hardware/case/Gehaeuse_v3.pipe` (source for the Bob modeller) and two STLs: a wall box (print in ASA, lid face down) for an Intellinet 561266 PoE extender, an Olimex ESP32-POE-ISO, an R503 and a PN7161 MINI. Outer 170 x 245 x 45 mm.

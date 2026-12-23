@@ -37,6 +37,8 @@ enum Cmd : uint8_t {
   CMD_DELETE_CHAR      = 0x0C,  // delete templates (args: page id, count)
   CMD_EMPTY            = 0x0D,  // delete the whole library
   CMD_VERIFY_PASSWORD  = 0x13,  // handshake (arg: 4 byte password, default 0)
+  CMD_WRITE_NOTEPAD    = 0x18,  // args: page 0..15, 32 bytes
+  CMD_READ_NOTEPAD     = 0x19,  // arg: page 0..15, returns 32 bytes
   CMD_TEMPLATE_NUM     = 0x1D,  // number of stored templates
   CMD_READ_INDEX_TABLE = 0x1F,  // bitmap of used slots (arg: page 0..3)
   CMD_AURA_LED         = 0x35,  // R503 LED ring (args: control, speed, colour, count)

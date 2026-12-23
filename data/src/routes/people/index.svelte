@@ -7,6 +7,7 @@
 	type S = {
 		canModify: boolean;
 		fingerprintAvailable: boolean;
+		fingerprintForeign: boolean;
 		fingerprint: { state: string; message: string; slot: number };
 		learn: { mode: string; secondsLeft: number; result: string };
 		people: P[];
@@ -76,6 +77,12 @@
 	{:else}
 		{#if !d.canModify}
 			<div class="alert alert-warning">Gesperrt: Erst unter Misc > Security die Web-Anmeldung mit eigenem Passwort aktivieren.</div>
+		{/if}
+		{#if d.canModify && d.fingerprintForeign}
+			<div class="alert alert-error justify-between">
+				<span>Fremder oder neuer Fingersensor: Finger sind gesperrt.</span>
+				<button class="btn btn-sm" onclick={() => confirm('Sensor selbst getauscht? Alle Finger-Zuordnungen werden gelöscht.') && act({ action: 'pair_sensor' })}>Koppeln</button>
+			</div>
 		{/if}
 		{#if busy}
 			<div class="alert alert-info">{d.fingerprint.message}</div>

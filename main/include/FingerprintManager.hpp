@@ -6,10 +6,12 @@
 #include "driver/uart.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -23,6 +25,12 @@
  *
  * Enrollment needs physical access to the board: press the enroll button briefly to
  * enroll the next free slot, hold it for 10 s to delete ALL templates.
+ *
+ * Pairing: the sensor only reports slot numbers, so a swapped sensor could claim any slot. A random
+ * token is stored in the sensor's notepad and compared on every connect AND before every match counts.
+ * A sensor without the right token is "foreign": nothing unlocks until it is paired again.
+ * This stops a plain swap, not somebody who reads the token from the original sensor's wires.
+ *
  * After FP_MAX_FAILURES unknown fingers in a row, scanning pauses for FP_LOCKOUT_MS.
  */
 class FingerprintManager {
@@ -46,6 +54,14 @@ public:
     /** Called after every sensor library refresh with the occupied slots. */
     void registerSlotsCallback(std::function<void(const std::vector<uint16_t>&)> cb) { on_slots = std::move(cb); }
 
+    using Token = std::array<uint8_t, 32>;
+    struct PairingStore {
+        std::function<std::optional<Token>()> load;     // nullopt = never paired
+        std::function<bool(const Token&)> save;
+        std::function<bool()> mayAutoPair;              // only asked when never paired
+    };
+    void registerPairingStore(PairingStore store) { m_pairing = std::move(store); }
+
     enum class EnrollState : uint8_t { Idle, WaitFinger1, LiftFinger, WaitFinger2, Saving, Done, Failed };
     struct Status {
         EnrollState state = EnrollState::Idle;
@@ -58,9 +74,13 @@ public:
     bool requestDelete(uint16_t slot);
     bool requestDeleteAll();
     bool requestRefresh();
+    /** Accepts the connected sensor as the new one. All finger assignments are dropped. */
+    bool requestPair();
     Status status() const;
     /** True while the sensor answers. Commands are refused otherwise. */
     bool connected() const { return m_connected; }
+    /** True when the connected sensor carries our pairing token. */
+    bool trusted() const { return m_trusted; }
 
 private:
     static constexpr const char* TAG = "FingerprintManager";
@@ -80,6 +100,10 @@ private:
     bool connect();
     void poll();
     void set_connected(bool on);
+    enum class Identity : uint8_t { Ours, Foreign, NoReply };
+    Identity check_identity();
+    bool pair();
+    uint8_t read_notepad(Token& out);
 
     // --- low level ---
     uint8_t transact(const uint8_t* payload, size_t len, std::vector<uint8_t>& reply, uint32_t timeout_ms = 300);
@@ -108,7 +132,7 @@ private:
     std::function<bool(uint16_t)> is_allowed;
     std::function<void(const std::vector<uint16_t>&)> on_slots;
 
-    enum class Cmd : uint8_t { None, Enroll, DeleteAll, Refresh };
+    enum class Cmd : uint8_t { None, Enroll, DeleteAll, Refresh, Pair };
     mutable std::mutex m_mx;
     Cmd m_cmd = Cmd::None;
     std::vector<uint16_t> m_deletes;   // slots queued for deletion
@@ -119,6 +143,8 @@ private:
     GPIOAllocator::GPIOLease m_enroll_pin;
     bool m_uart_installed = false;
     TaskHandle_t m_task = nullptr;
+    PairingStore m_pairing;
+    std::atomic<bool> m_trusted{false};
     std::atomic<bool> m_connected{false};
     std::atomic<bool> m_running{false};
     std::atomic<bool> m_task_done{true};

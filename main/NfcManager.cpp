@@ -492,6 +492,7 @@ void NfcManager::handleHomeKeyAuth(const std::vector<uint8_t>& select_response) 
  * topic.
  */
 void NfcManager::handleGenericTag(const std::vector<uint8_t>& uid, const std::array<uint8_t,2>& atqa, const uint8_t& sak) {
+    if (PeopleManager* people = PeopleManager::instance(); people && people->learnTag(uid)) return;
     EventTagTap s{.uid = uid, .atqa = atqa, .sak = sak};
     std::vector<uint8_t> d;
     alpaca::serialize(s, d);

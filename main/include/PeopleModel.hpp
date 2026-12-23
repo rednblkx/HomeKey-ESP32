@@ -78,6 +78,14 @@ public:
     return p.pid;
   }
 
+  /** True if any finger belongs to a real person (not to the reserved one). */
+  bool hasAssignedFingers() const {
+    for (const auto& p : people_)
+      if (p.name != UNASSIGNED)
+        for (const auto& c : p.creds) if (c.type == CredType::Finger) return true;
+    return false;
+  }
+
   bool hasRoom(uint16_t pid) const {
     const Person* p = find(pid);
     return p && p->creds.size() < maxCreds_(*p);

@@ -44,6 +44,8 @@ public:
     /** Reader side, called once per authenticated tap. While learning, the device is stored here and the
      *  tap must NOT be published, otherwise the lock would toggle as well. */
     HomeKeyTap handleHomeKeyTap(const std::vector<uint8_t>& endpointId);
+    /** Reader side, called for every generic tag. Returns true when the tag was just learned: do not publish it. */
+    bool learnTag(const std::vector<uint8_t>& uid);
     /** Home Key decision: only endpoints assigned to an enabled person unlock. */
     bool authorizeHomeKey(const std::vector<uint8_t>& endpointId);
 
@@ -65,6 +67,8 @@ private:
     void onFingerEnrolled(uint16_t slot, bool viaButton);
     bool isFingerAllowed(uint16_t slot) const;
     void onFingerSlots(const std::vector<uint16_t>& slots);
+    std::optional<FingerprintManager::Token> loadToken() const;
+    bool saveToken(const FingerprintManager::Token& token);
     void publishAccess(const std::string& person, const char* method, const std::string& label, bool allowed);
 
     mutable std::mutex m_mx;

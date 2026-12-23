@@ -130,6 +130,12 @@ int main() {
     Model full;
     for (size_t i = 0; i < Model::MAX_PEOPLE; ++i) CHECK(full.addPerson("p" + std::to_string(i)).empty());
     CHECK(full.unassigned() != 0);
+    Model h;
+    CHECK(h.addPerson("A", &a).empty());
+    CHECK(h.addCredential(h.unassigned(), CredType::Finger, "1", "f", true).empty());
+    CHECK(!h.hasAssignedFingers());
+    CHECK(h.moveCredential(CredType::Finger, "1", a).empty());
+    CHECK(h.hasAssignedFingers());
     Model copy;
     CHECK(copy.parse(u.serialize()) && copy.unassigned() == un);
   }
