@@ -225,7 +225,7 @@ void FingerprintManager::set_status(EnrollState s, const char* msg, uint16_t slo
     if (s == EnrollState::Done || s == EnrollState::Failed || s == EnrollState::Idle) m_busy = false;
 }
 
-bool FingerprintManager::enroll() {
+bool FingerprintManager::enroll(bool via_button) {
     uint16_t id = 0;
     if (!find_free_slot(id)) {
         ESP_LOGE(TAG, "Enroll: no free slot (library full or sensor not answering).");
@@ -279,7 +279,7 @@ bool FingerprintManager::enroll() {
     if (ok) {
         ESP_LOGI(TAG, "Enroll: stored as slot %u.", id);
         led(grow::LED_FLASHING, grow::LED_BLUE, 0x20, 3);
-        if (on_enrolled) on_enrolled(id);   // assign before the UI sees "Done"
+        if (on_enrolled) on_enrolled(id, via_button);   // assign before the UI sees "Done"
         set_status(EnrollState::Done, "Gespeichert", id);
     } else {
         led(grow::LED_FLASHING, grow::LED_RED, 0x20, 3);
@@ -294,6 +294,12 @@ bool FingerprintManager::enroll() {
 void FingerprintManager::delete_all() {
     const uint8_t c = simple({grow::CMD_EMPTY});
     ESP_LOGW(TAG, "Deleted ALL fingerprints (result 0x%02X).", c);
+    // Drop the slot -> person assignments right away: a finger enrolled later reuses these slots.
+    if (c == grow::CONF_OK) {
+        if (on_slots) on_slots({});
+    } else {
+        refresh_slots();
+    }
     led(grow::LED_FLASHING, c == grow::CONF_OK ? grow::LED_BLUE : grow::LED_RED, 0x20, 6);
     sleep_ms(2000);
     led(grow::LED_OFF, grow::LED_BLUE);
@@ -301,7 +307,7 @@ void FingerprintManager::delete_all() {
 
 bool FingerprintManager::requestEnroll() {
     std::lock_guard<std::mutex> lock(m_mx);
-    if (m_busy || m_cmd != Cmd::None) return false;
+    if (!m_connected || m_busy || m_cmd != Cmd::None) return false;
     m_busy = true;
     m_cmd = Cmd::Enroll;
     m_status = Status{EnrollState::WaitFinger1, 0, "Starte"};
@@ -309,19 +315,19 @@ bool FingerprintManager::requestEnroll() {
 }
 bool FingerprintManager::requestDelete(uint16_t slot) {
     std::lock_guard<std::mutex> lock(m_mx);
-    if (m_busy || slot >= CAPACITY || m_deletes.size() >= 64) return false;
+    if (!m_connected || m_busy || slot >= CAPACITY || m_deletes.size() >= 64) return false;
     if (std::find(m_deletes.begin(), m_deletes.end(), slot) == m_deletes.end()) m_deletes.push_back(slot);
     return true;
 }
 bool FingerprintManager::requestDeleteAll() {
     std::lock_guard<std::mutex> lock(m_mx);
-    if (m_busy || m_cmd != Cmd::None) return false;
+    if (!m_connected || m_busy || m_cmd != Cmd::None) return false;
     m_cmd = Cmd::DeleteAll;
     return true;
 }
 bool FingerprintManager::requestRefresh() {
     std::lock_guard<std::mutex> lock(m_mx);
-    if (m_cmd != Cmd::None) return false;
+    if (!m_connected || m_cmd != Cmd::None) return false;
     m_cmd = Cmd::Refresh;
     return true;
 }
@@ -346,8 +352,8 @@ void FingerprintManager::handle_commands() {
     }
     if (!deletes.empty()) refresh_slots();
     switch (cmd) {
-        case Cmd::Enroll: enroll(); break;
-        case Cmd::DeleteAll: delete_all(); refresh_slots(); break;
+        case Cmd::Enroll: enroll(false); break;
+        case Cmd::DeleteAll: delete_all(); break;
         case Cmd::Refresh: refresh_slots(); break;
         case Cmd::None: break;
     }
@@ -369,26 +375,53 @@ void FingerprintManager::handle_enroll_button() {
     }
     if (!wiped) {
         { std::lock_guard<std::mutex> lock(m_mx); m_busy = true; }
-        enroll();
+        enroll(true);
     }
 }
 
-void FingerprintManager::run() {
-    bool connected = false;
-    for (int i = 0; i < 20 && m_running; ++i) {
-        const uint8_t c = verify_password();
-        if (c == grow::CONF_OK) { connected = true; break; }
-        ESP_LOGW(TAG, "Sensor handshake failed (0x%02X), retry %d/20.", c, i + 1);
-        sleep_ms(500);
+/** Keeps the flag and the command queue consistent: nothing stays pending while the sensor is gone. */
+void FingerprintManager::set_connected(bool on) {
+    std::lock_guard<std::mutex> lock(m_mx);
+    m_connected = on;
+    if (on) return;
+    m_cmd = Cmd::None;
+    m_deletes.clear();
+    if (m_busy) {
+        m_busy = false;
+        m_status = Status{EnrollState::Failed, 0, "Sensor antwortet nicht"};
     }
-    if (!connected) {
-        ESP_LOGE(TAG, "Sensor not found. Check wiring (sensor TX -> ESP RX, sensor RX -> ESP TX), power and baud rate.");
-        return;
-    }
-    ESP_LOGI(TAG, "Sensor connected.");
-    led(grow::LED_OFF, grow::LED_BLUE);
-    refresh_slots();
+}
 
+/** Blocks until the sensor answers (true) or the task is stopped (false). */
+bool FingerprintManager::connect() {
+    for (uint32_t i = 0; m_running; ++i) {
+        const uint8_t c = verify_password();
+        if (c == grow::CONF_OK) {
+            ESP_LOGI(TAG, "Sensor connected.");
+            return true;
+        }
+        if (i < RECONNECT_FAST_TRIES) {
+            ESP_LOGW(TAG, "Sensor handshake failed (0x%02X), retry %u/%u.", c, unsigned(i + 1), unsigned(RECONNECT_FAST_TRIES));
+        } else if (i == RECONNECT_FAST_TRIES) {
+            ESP_LOGE(TAG, "Sensor not found, trying again every 10 s. Check wiring (sensor TX -> ESP RX, sensor RX -> ESP TX), power and baud rate.");
+        }
+        const int waits = i < RECONNECT_FAST_TRIES ? 5 : 100;
+        for (int w = 0; w < waits && m_running; ++w) sleep_ms(100);
+    }
+    return false;
+}
+
+void FingerprintManager::run() {
+    while (m_running && connect()) {
+        led(grow::LED_OFF, grow::LED_BLUE);
+        refresh_slots();
+        set_connected(true);
+        poll();                 // returns when stopped or when the sensor is lost
+        set_connected(false);
+    }
+}
+
+void FingerprintManager::poll() {
     uint8_t failures = 0;
     int64_t lockout_until = 0;
     uint32_t comm_errors = 0;
@@ -401,7 +434,10 @@ void FingerprintManager::run() {
 
         const uint8_t c = gen_img();
         if (c == grow::CONF_LOCAL_TIMEOUT || c == grow::CONF_LOCAL_BAD_REPLY) {
-            if (++comm_errors == 50) ESP_LOGW(TAG, "Sensor is not answering.");
+            if (++comm_errors >= MAX_COMM_ERRORS) {
+                ESP_LOGW(TAG, "Sensor is not answering, reconnecting.");
+                return;
+            }
             sleep_ms(100);
             continue;
         }
@@ -417,7 +453,8 @@ void FingerprintManager::run() {
         if (s == grow::CONF_OK) {
             failures = 0;
             ESP_LOGI(TAG, "Fingerprint match: slot %u, score %u.", id, score);
-            led(grow::LED_ON, grow::LED_BLUE);
+            if (is_allowed && !is_allowed(id)) led(grow::LED_FLASHING, grow::LED_RED, 0x20, 3);
+            else led(grow::LED_ON, grow::LED_BLUE);
             if (on_match) on_match(id, score);
             wait_finger_removed(3000);
             led(grow::LED_OFF, grow::LED_BLUE);

@@ -187,6 +187,12 @@ export interface MiscConfig {
   ethSpiConfig: [number, number, number, number, number, number, number];
   /** Override Strapping GPIO Pin restriction */
   overrideStrappingRestriction: boolean;
+  /** Enable the UART fingerprint reader */
+  fingerprintEnabled: boolean;
+  fingerprintTxPin: number;
+  fingerprintRxPin: number;
+  /** Enroll button pin (255 = none) */
+  fingerprintEnrollPin: number;
   /** Enable the matrix keypad and the HomeKit Access Code service */
   keypadEnabled: boolean;
   /** Keypad keymap layout: 0 = 5x3 with doorbell row, 1 = 4x4 */

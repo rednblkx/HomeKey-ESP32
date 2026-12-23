@@ -39,7 +39,10 @@ public:
 
     void registerMatchCallback(std::function<void(uint16_t id, uint16_t score)> cb) { on_match = std::move(cb); }
     void registerNoMatchCallback(std::function<void()> cb) { on_no_match = std::move(cb); }
-    void registerEnrolledCallback(std::function<void(uint16_t id)> cb) { on_enrolled = std::move(cb); }
+    /** Called once per stored finger. `viaButton`: started with the board button, not with requestEnroll(). */
+    void registerEnrolledCallback(std::function<void(uint16_t id, bool viaButton)> cb) { on_enrolled = std::move(cb); }
+    /** Only used for the LED colour: may this slot currently unlock? */
+    void registerAllowedCallback(std::function<bool(uint16_t id)> cb) { is_allowed = std::move(cb); }
     /** Called after every sensor library refresh with the occupied slots. */
     void registerSlotsCallback(std::function<void(const std::vector<uint16_t>&)> cb) { on_slots = std::move(cb); }
 
@@ -56,6 +59,8 @@ public:
     bool requestDeleteAll();
     bool requestRefresh();
     Status status() const;
+    /** True while the sensor answers. Commands are refused otherwise. */
+    bool connected() const { return m_connected; }
 
 private:
     static constexpr const char* TAG = "FingerprintManager";
@@ -67,8 +72,14 @@ private:
     static constexpr uint32_t ENROLL_HOLD_DELETE_MS = 10000;
     static constexpr uint32_t ENROLL_FINGER_TIMEOUT_MS = 15000;
 
+    static constexpr uint32_t RECONNECT_FAST_TRIES = 20;     // every 0.5 s, afterwards every 10 s
+    static constexpr uint32_t MAX_COMM_ERRORS = 50;          // consecutive, then the sensor counts as lost
+
     static void task_entry(void* arg);
     void run();
+    bool connect();
+    void poll();
+    void set_connected(bool on);
 
     // --- low level ---
     uint8_t transact(const uint8_t* payload, size_t len, std::vector<uint8_t>& reply, uint32_t timeout_ms = 300);
@@ -84,7 +95,7 @@ private:
     bool capture_template(uint8_t slot, uint32_t timeout_ms);
     bool find_free_slot(uint16_t& id);
     void handle_enroll_button();
-    bool enroll();
+    bool enroll(bool via_button);
     void delete_all();
     bool read_slots(std::vector<uint16_t>& slots);
     void refresh_slots();
@@ -93,7 +104,8 @@ private:
 
     std::function<void(uint16_t, uint16_t)> on_match;
     std::function<void()> on_no_match;
-    std::function<void(uint16_t)> on_enrolled;
+    std::function<void(uint16_t, bool)> on_enrolled;
+    std::function<bool(uint16_t)> is_allowed;
     std::function<void(const std::vector<uint16_t>&)> on_slots;
 
     enum class Cmd : uint8_t { None, Enroll, DeleteAll, Refresh };
@@ -107,6 +119,7 @@ private:
     GPIOAllocator::GPIOLease m_enroll_pin;
     bool m_uart_installed = false;
     TaskHandle_t m_task = nullptr;
+    std::atomic<bool> m_connected{false};
     std::atomic<bool> m_running{false};
     std::atomic<bool> m_task_done{true};
 };

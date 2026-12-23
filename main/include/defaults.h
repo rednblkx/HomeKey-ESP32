@@ -150,5 +150,5 @@
 // Fingerprint (GROW R503 / R307 over UART2)
 #define FINGERPRINT_ENABLED false // Enable the fingerprint reader
 #define FINGERPRINT_TX_PIN 16 // ESP TX -> sensor RX (green wire)
-#define FINGERPRINT_RX_PIN 39 // ESP RX <- sensor TX (yellow wire), input-only pins are fine
+#define FINGERPRINT_RX_PIN 35 // ESP RX <- sensor TX (yellow wire), input-only pins are fine
 #define FINGERPRINT_ENROLL_PIN 34 // Active-low enroll button (255 = none). Short press = enroll, 10 s = delete all

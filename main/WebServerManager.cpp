@@ -93,7 +93,7 @@ inline std::optional<std::string> check_pin_reassignment(uint8_t incoming_pin,
         switch (array_index) {
           case 0: role = GPIOAllocator::PinRole::SpiCs;   break; // SS / SDA
           case 1: role = GPIOAllocator::PinRole::SpiSck;  break; // SCK / SCL
-          case 2: role = GPIOAllocator::PinRole::SpiMiso; break;
+          case 2: role = GPIOAllocator::PinRole::SpiMiso; output_capable = false; break;
           case 3: role = GPIOAllocator::PinRole::SpiMosi; break;
         }
       }
@@ -101,6 +101,7 @@ inline std::optional<std::string> check_pin_reassignment(uint8_t incoming_pin,
       consumer = GPIOAllocator::PinConsumer::Nfc;
       ignore_consumer = GPIOAllocator::PinConsumer::Nfc;
       role = GPIOAllocator::PinRole::NfcIrq;
+      output_capable = false;
     } else if (key == "nfcVenPin") {
       consumer = GPIOAllocator::PinConsumer::Nfc;
       ignore_consumer = GPIOAllocator::PinConsumer::Nfc;
@@ -115,6 +116,9 @@ inline std::optional<std::string> check_pin_reassignment(uint8_t incoming_pin,
         case 5: role = GPIOAllocator::PinRole::SpiMiso; break;
         case 6: role = GPIOAllocator::PinRole::SpiMosi; break;
       }
+    } else if (key == "fingerprintRxPin" || key == "fingerprintEnrollPin") {
+      role = GPIOAllocator::PinRole::GpioIn;
+      output_capable = false;
     } else if (key == "controlPin") {
       consumer = GPIOAllocator::PinConsumer::HomeKit;
       role = GPIOAllocator::PinRole::GpioIn;
@@ -501,8 +505,8 @@ void WebServerManager::setupRoutes() {
 
       // Action endpoints
       {"/reboot_device", HTTP_POST, handleReboot, this},
-      {"/people", HTTP_GET, handlePeopleGet, this},
-      {"/people", HTTP_POST, handlePeopleAction, this},
+      {"/people_data", HTTP_GET, handlePeopleGet, this}, // "/people" is the UI page
+      {"/people_data", HTTP_POST, handlePeopleAction, this},
       {"/reset_hk_pair", HTTP_GET, handleHKReset, this},
       {"/reset_wifi_cred", HTTP_GET, handleWifiReset, this},
       {"/start_config_ap", HTTP_GET, handleStartConfigAP, this},
@@ -1267,9 +1271,21 @@ bool WebServerManager::validateRequest(httpd_req_t *req, cJSON *currentData, cJS
 
       const uint8_t incomingPin = static_cast<uint8_t>(incomingValue->valueint);
 
+      // These are only read, so input-only pins (GPIO34-39 on the ESP32) are fine.
+      const bool inputOnlyOk = keyStr == "nfcIrqPin" || keyStr == "fingerprintRxPin" ||
+                               keyStr == "fingerprintEnrollPin";
+      // The UI sends the whole config: do not let the defaults of a disabled reader block saving
+      // on chips that lack those pins.
+      const cJSON *fpItem = cJSON_GetObjectItem(obj, "fingerprintEnabled");
+      if (!fpItem) fpItem = cJSON_GetObjectItem(currentData, "fingerprintEnabled");
+      if (keyStr.starts_with("fingerprint") && !cJSON_IsTrue(fpItem)) {
+        it = it->next;
+        continue;
+      }
+
       // Fix: Should use || instead of && because output is a strict subset of input.
       if (incomingPin != 255 && (!GPIO_IS_VALID_GPIO(incomingPin) ||
-                                 !GPIO_IS_VALID_OUTPUT_GPIO(incomingPin))) {
+                                 (!inputOnlyOk && !GPIO_IS_VALID_OUTPUT_GPIO(incomingPin)))) {
         std::string msg = std::to_string(incomingPin) +
                           " is not a valid GPIO Pin for \"" + keyStr + "\".";
         sendJsonError(req, msg);
@@ -1418,14 +1434,18 @@ esp_err_t WebServerManager::handleClearConfig(httpd_req_t *req) {
 // ============================================================================
 
 // People (fingers / NFC tags / Home Key grouped by person).
-// Reading is always allowed after basicAuth; changing requires web auth to be enabled,
-// otherwise anybody on the network could add a fingerprint = a key to the door.
+// Needs web auth with a password of your own: otherwise anybody on the network could read tag UIDs
+// or add a fingerprint = a key to the door.
+static bool peopleUnlocked(const espConfig::misc_config_t &cfg) {
+  return cfg.webAuthEnabled && !cfg.webPassword.empty() && cfg.webPassword != WEB_AUTH_PASSWORD;
+}
+
 esp_err_t WebServerManager::handlePeopleGet(httpd_req_t *req) {
   WebServerManager *instance = getInstance(req);
   if (instance && !instance->basicAuth(req)) return sendAuthFailure(req);
   PeopleManager *pm = PeopleManager::instance();
   if (!pm) return sendJsonError(req, "Personenverwaltung nicht aktiv", "503 Service Unavailable");
-  const bool canModify = instance->m_configManager.getConfig<espConfig::misc_config_t>().webAuthEnabled;
+  const bool canModify = peopleUnlocked(instance->m_configManager.getConfig<espConfig::misc_config_t>());
   const std::string out = pm->listJson(canModify);
   httpd_resp_set_type(req, "application/json");
   httpd_resp_set_hdr(req, "Cache-Control", "no-store");
@@ -1435,8 +1455,14 @@ esp_err_t WebServerManager::handlePeopleGet(httpd_req_t *req) {
 esp_err_t WebServerManager::handlePeopleAction(httpd_req_t *req) {
   WebServerManager *instance = getInstance(req);
   if (instance && !instance->basicAuth(req)) return sendAuthFailure(req);
-  if (!instance->m_configManager.getConfig<espConfig::misc_config_t>().webAuthEnabled) {
-    return sendJsonError(req, "Aendern nur mit aktivierter Web-Anmeldung (Einstellungen > Misc)", "403 Forbidden");
+  if (!peopleUnlocked(instance->m_configManager.getConfig<espConfig::misc_config_t>())) {
+    return sendJsonError(req, "Nur mit aktiver Web-Anmeldung und eigenem Passwort (Misc > Security)", "403 Forbidden");
+  }
+  // Browsers attach the login to requests from foreign pages too; this type forces a CORS preflight, which fails.
+  char ctype[40] = {0};
+  if (httpd_req_get_hdr_value_str(req, "Content-Type", ctype, sizeof(ctype)) != ESP_OK ||
+      !std::string_view(ctype).starts_with("application/json")) {
+    return sendJsonError(req, "Content-Type application/json erwartet", "415 Unsupported Media Type");
   }
   PeopleManager *pm = PeopleManager::instance();
   if (!pm) return sendJsonError(req, "Personenverwaltung nicht aktiv", "503 Service Unavailable");

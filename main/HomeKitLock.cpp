@@ -130,12 +130,6 @@ void HomeKitLock::initKeypad() {
     }
 }
 
-/**
- * @brief Start the fingerprint reader (if enabled) and unlock on a matching finger.
- *
- * Matching runs on the sensor. A match is published as FINGERPRINT_MATCHED and then
- * handled exactly like an accepted keypad code: the lock target state becomes UNLOCKED.
- */
 /** Requests UNLOCKED the same way an accepted keypad code does. */
 void HomeKitLock::unlockFor(const char* why) {
     ESP_LOGI(TAG, "Unlocking (%s).", why);
@@ -149,6 +143,12 @@ void HomeKitLock::unlockFor(const char* why) {
     AppEventLoop::publish(LOCK_EVENT, LOCK_TARGET_STATE_CHANGED, d.data(), d.size());
 }
 
+/**
+ * @brief Start the fingerprint reader (if enabled) and unlock on a matching finger.
+ *
+ * Matching runs on the sensor. A match is published as FINGERPRINT_MATCHED and then
+ * handled exactly like an accepted keypad code: the lock target state becomes UNLOCKED.
+ */
 void HomeKitLock::initFingerprint() {
     const auto& miscConfig = m_configManager.getConfig<espConfig::misc_config_t>();
     // The people registry also serves NFC tags, so it exists even without a fingerprint sensor.
@@ -162,7 +162,7 @@ void HomeKitLock::initFingerprint() {
         return;
     }
     m_fingerprint = std::make_unique<FingerprintManager>();
-    m_people->attachFingerprint(m_fingerprint.get());
+    m_people->bindFingerprint(*m_fingerprint);
     m_fingerprint_event = AppEventLoop::subscribe(FINGERPRINT_EVENT, FINGERPRINT_MATCHED, [&](const uint8_t* data, size_t size){
         if(size == 0 || data == nullptr) return;
         std::span<const uint8_t> payload(data, size);
@@ -183,16 +183,12 @@ void HomeKitLock::initFingerprint() {
     m_fingerprint->registerNoMatchCallback([](){
         AppEventLoop::publish(FINGERPRINT_EVENT, FINGERPRINT_NO_MATCH, nullptr, 0);
     });
-    m_fingerprint->registerEnrolledCallback([](uint16_t id){
-        EventFingerprint f{.id = id, .score = 0};
-        std::vector<uint8_t> d;
-        alpaca::serialize(f, d);
-        AppEventLoop::publish(FINGERPRINT_EVENT, FINGERPRINT_ENROLLED, d.data(), d.size());
-    });
     if (!m_fingerprint->begin(miscConfig)) {
         ESP_LOGE(TAG, "Failed to initialize fingerprint reader.");
         m_fingerprint.reset();
+        return;
     }
+    m_people->setFingerprint(m_fingerprint.get());
 }
 
 /**

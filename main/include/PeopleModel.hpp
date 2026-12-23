@@ -39,6 +39,9 @@ public:
   static constexpr size_t MAX_PEOPLE = 32;
   static constexpr size_t MAX_CREDS_PER_PERSON = 12;
   static constexpr size_t MAX_NAME_BYTES = 31;
+  static constexpr size_t MAX_UNASSIGNED = 200;   // everything the sensor can hold
+  /** Reserved, always blocked person that collects fingers nobody owns. */
+  static constexpr const char* UNASSIGNED = "Nicht zugeordnet";
 
   const std::vector<Person>& all() const { return people_; }
 
@@ -63,10 +66,36 @@ public:
     return (p->enabled && c->canUnlock) ? Access::Allowed : Access::Blocked;
   }
 
+  /** Returns the reserved person, creating it if needed. 0 when there is no room for it. */
+  uint16_t unassigned() {
+    for (auto& p : people_) if (p.name == UNASSIGNED) { p.enabled = false; return p.pid; }
+    if (people_.size() >= MAX_PEOPLE + 1) return 0;
+    Person p;
+    p.pid = nextPid_();
+    p.name = UNASSIGNED;
+    p.enabled = false;
+    people_.push_back(p);
+    return p.pid;
+  }
+
+  bool hasRoom(uint16_t pid) const {
+    const Person* p = find(pid);
+    return p && p->creds.size() < maxCreds_(*p);
+  }
+
+  /** A finger was just stored in this slot: whoever owned the slot before must not pass on their rights. */
+  std::string assignNewFinger(uint16_t pid, uint16_t slot, const std::string& label) {
+    const std::string id = std::to_string(slot);
+    removeCredential(CredType::Finger, id);
+    if (!hasRoom(pid)) pid = unassigned();
+    return addCredential(pid, CredType::Finger, id, label, true);
+  }
+
   // All mutators return an empty string on success, otherwise a (German) error message.
   std::string addPerson(const std::string& rawName, uint16_t* pidOut = nullptr) {
     std::string name;
     if (auto e = cleanName(rawName, name); !e.empty()) return e;
+    if (name == UNASSIGNED) return "Dieser Name ist reserviert";
     if (people_.size() >= MAX_PEOPLE) return "Zu viele Personen";
     Person p;
     p.pid = nextPid_();
@@ -81,6 +110,7 @@ public:
     if (!p) return "Person nicht gefunden";
     std::string name;
     if (auto e = cleanName(rawName, name); !e.empty()) return e;
+    if (name == UNASSIGNED || p->name == UNASSIGNED) return "Dieser Name ist reserviert";
     p->name = name;
     return "";
   }
@@ -88,6 +118,7 @@ public:
   std::string setEnabled(uint16_t pid, bool enabled) {
     Person* p = mut_(pid);
     if (!p) return "Person nicht gefunden";
+    if (enabled && p->name == UNASSIGNED) return "Bitte die Eintraege einer Person zuordnen";
     p->enabled = enabled;
     return "";
   }
@@ -110,7 +141,7 @@ public:
     std::string label;
     if (auto e = cleanName(rawLabel.empty() ? std::string("Neu") : rawLabel, label); !e.empty()) return e;
     if (findByCredential(type, id)) return "Diese Kennung ist schon einer Person zugeordnet";
-    if (p->creds.size() >= MAX_CREDS_PER_PERSON) return "Zu viele Eintraege fuer diese Person";
+    if (p->creds.size() >= maxCreds_(*p)) return "Zu viele Eintraege fuer diese Person";
     p->creds.push_back(Credential{type, id, label, canUnlock});
     return "";
   }
@@ -150,7 +181,7 @@ public:
       auto it = std::find_if(p.creds.begin(), p.creds.end(), [&](const Credential& c) { return c.type == type && c.id == id; });
       if (it == p.creds.end()) continue;
       if (p.pid == toPid) return "";
-      if (to->creds.size() >= MAX_CREDS_PER_PERSON) return "Zu viele Eintraege fuer diese Person";
+      if (to->creds.size() >= maxCreds_(*to)) return "Zu viele Eintraege fuer diese Person";
       Credential c = *it;
       p.creds.erase(it);
       to->creds.push_back(c);
@@ -247,6 +278,8 @@ public:
 
 private:
   std::vector<Person> people_;
+
+  static size_t maxCreds_(const Person& p) { return p.name == UNASSIGNED ? MAX_UNASSIGNED : MAX_CREDS_PER_PERSON; }
 
   Person* mut_(uint16_t pid) {
     for (auto& p : people_) if (p.pid == pid) return &p;

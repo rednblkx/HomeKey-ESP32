@@ -19,13 +19,13 @@
 
 	async function load() {
 		try {
-			const j = await (await fetch('/people')).json();
+			const j = await (await fetch('/people_data')).json();
 			if (j.success) d = j;
 		} catch {}
 	}
 	async function act(b: Record<string, unknown>) {
 		try {
-			const r = await fetch('/people', { method: 'POST', body: JSON.stringify(b) });
+			const r = await fetch('/people_data', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b) });
 			const j = await r.json();
 			if (!r.ok || j.success === false) return notifications.addError(j.error ?? 'Fehler');
 			d = j;
@@ -75,7 +75,7 @@
 		<p>…</p>
 	{:else}
 		{#if !d.canModify}
-			<div class="alert alert-warning">Nur Ansicht: Zum Ändern die Web-Anmeldung aktivieren (Misc).</div>
+			<div class="alert alert-warning">Gesperrt: Erst unter Misc > Security die Web-Anmeldung mit eigenem Passwort aktivieren.</div>
 		{/if}
 		{#if busy}
 			<div class="alert alert-info">{d.fingerprint.message}</div>

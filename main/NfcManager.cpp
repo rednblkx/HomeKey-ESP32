@@ -414,9 +414,14 @@ void NfcManager::handleHomeKeyAuth(const std::vector<uint8_t>& select_response) 
         const std::vector<uint8_t>& readerId
     ) {
         PeopleManager* people = PeopleManager::instance();
-        const bool permitted = authResult.state != ddk::FlowState::Failed &&
-                               (!people || people->allowHomeKeyTap(authResult.endpoint->id));
-        if (permitted) {
+        // No registry yet (boot) means no access.
+        auto tap = PeopleManager::HomeKeyTap::Denied;
+        if (people && authResult.state != ddk::FlowState::Failed) tap = people->handleHomeKeyTap(authResult.endpoint->id);
+        if (tap == PeopleManager::HomeKeyTap::Learned) {
+            ESP_LOGI(TAG, "Home Key learned, not touching the lock.");
+            return;
+        }
+        if (tap == PeopleManager::HomeKeyTap::Allowed) {
             ESP_LOGI(TAG, "HomeKey authentication successful!");
             EventHKTap s{.status = true, .issuerId = authResult.issuer->id, .endpointId = authResult.endpoint->id, .readerId = readerId };
             std::vector<uint8_t> d;

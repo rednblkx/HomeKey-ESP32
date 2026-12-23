@@ -4,6 +4,7 @@
 #include "PeopleModel.hpp"
 #include "app_event_loop.hpp"
 #include "cJSON.h"
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -30,14 +31,19 @@ public:
 
     /** Loads the model and subscribes to NFC events. */
     void begin();
-    void attachFingerprint(FingerprintManager* fp);
+    /** Registers the callbacks. Call before FingerprintManager::begin(). */
+    void bindFingerprint(FingerprintManager& fp);
+    /** Makes the sensor available to the web API. Call only after begin() succeeded. */
+    void setFingerprint(FingerprintManager* fp) { m_fp = fp; }
     void registerUnlockCallback(UnlockFn fn) { m_unlock = std::move(fn); }
 
     /** Decision for a matched finger. Only slots assigned to an enabled person unlock. */
     bool authorizeFinger(uint16_t slot, std::string& who);
 
-    /** Reader side: lets a Home Key tap through when the endpoint is allowed OR a Home Key is currently being learned. */
-    bool allowHomeKeyTap(const std::vector<uint8_t>& endpointId);
+    enum class HomeKeyTap : uint8_t { Denied, Allowed, Learned };
+    /** Reader side, called once per authenticated tap. While learning, the device is stored here and the
+     *  tap must NOT be published, otherwise the lock would toggle as well. */
+    HomeKeyTap handleHomeKeyTap(const std::vector<uint8_t>& endpointId);
     /** Home Key decision: only endpoints assigned to an enabled person unlock. */
     bool authorizeHomeKey(const std::vector<uint8_t>& endpointId);
 
@@ -48,25 +54,29 @@ public:
 
 private:
     static constexpr const char* TAG = "PeopleManager";
+    static constexpr int64_t LEARNED_GRACE_US = 5LL * 1000 * 1000;
     static constexpr int64_t LEARN_TIMEOUT_US = 30LL * 1000 * 1000;
-    enum class Learn : uint8_t { None, Tag, HomeKey };   // fingers are tracked via m_learn_finger
+    enum class Learn : uint8_t { None, Tag, HomeKey };   // fingers are tracked via m_finger_pid
 
     void load();
     void save();                                   // caller holds m_mx
-    uint16_t unassignedPid();                      // caller holds m_mx
     void expireLearn();                            // caller holds m_mx
     void onNfcTap(const uint8_t* data, size_t size);
-    void onFingerEnrolled(uint16_t slot);
+    void onFingerEnrolled(uint16_t slot, bool viaButton);
+    bool isFingerAllowed(uint16_t slot) const;
     void onFingerSlots(const std::vector<uint16_t>& slots);
     void publishAccess(const std::string& person, const char* method, const std::string& label, bool allowed);
 
     mutable std::mutex m_mx;
     people::Model m_model;
-    FingerprintManager* m_fp = nullptr;
+    std::atomic<FingerprintManager*> m_fp{nullptr};
     UnlockFn m_unlock;
 
     Learn m_learn = Learn::None;
-    bool m_learn_finger = false;
+    uint16_t m_finger_pid = 0;       // separate from m_learn_pid: a tag may be learned meanwhile
+    std::string m_finger_label;
+    std::string m_learned_hk;        // just learned device, ignored for a moment
+    int64_t m_learned_hk_until = 0;
     uint16_t m_learn_pid = 0;
     std::string m_learn_label;
     int64_t m_learn_until = 0;

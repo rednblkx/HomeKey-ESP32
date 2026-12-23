@@ -17,7 +17,6 @@ PeopleManager* PeopleManager::s_instance = nullptr;
 namespace {
 constexpr const char* NVS_NS = "people";
 constexpr const char* NVS_KEY = "db";
-constexpr const char* UNASSIGNED = "Nicht zugeordnet";
 
 const char* typeName(CredType t) {
     switch (t) {
@@ -101,15 +100,6 @@ void PeopleManager::save() {
     if (err != ESP_OK) ESP_LOGE(TAG, "Saving people failed: %d", err);
 }
 
-uint16_t PeopleManager::unassignedPid() {
-    for (const auto& p : m_model.all())
-        if (p.name == UNASSIGNED) return p.pid;
-    uint16_t pid = 0;
-    m_model.addPerson(UNASSIGNED, &pid);
-    m_model.setEnabled(pid, false);   // nothing unlocks until it is assigned to a real person
-    return pid;
-}
-
 void PeopleManager::expireLearn() {
     if (m_learn != Learn::None && esp_timer_get_time() > m_learn_until) {
         m_learn = Learn::None;
@@ -125,28 +115,33 @@ void PeopleManager::begin() {
                                         [this](const uint8_t* d, size_t n) { onNfcTap(d, n); });
 }
 
-void PeopleManager::attachFingerprint(FingerprintManager* fp) {
-    m_fp = fp;
-    if (!fp) return;
-    fp->registerEnrolledCallback([this](uint16_t slot) { onFingerEnrolled(slot); });
-    fp->registerSlotsCallback([this](const std::vector<uint16_t>& s) { onFingerSlots(s); });
+void PeopleManager::bindFingerprint(FingerprintManager& fp) {
+    fp.registerEnrolledCallback([this](uint16_t slot, bool viaButton) { onFingerEnrolled(slot, viaButton); });
+    fp.registerSlotsCallback([this](const std::vector<uint16_t>& s) { onFingerSlots(s); });
+    fp.registerAllowedCallback([this](uint16_t slot) { return isFingerAllowed(slot); });
 }
 
 // ---------------------------------------------------------------- fingers
 
-void PeopleManager::onFingerEnrolled(uint16_t slot) {
-    std::lock_guard<std::mutex> lock(m_mx);
-    const std::string id = std::to_string(slot);
-    uint16_t pid = m_learn_finger ? m_learn_pid : 0;
-    std::string label = m_learn_finger && !m_learn_label.empty() ? m_learn_label : "Finger " + id;
-    m_learn_finger = false;
-    if (!m_model.find(pid)) pid = unassignedPid();   // started with the board button, or person was deleted meanwhile
-    std::string err = m_model.addCredential(pid, CredType::Finger, id, label, true);
-    if (!err.empty()) {
-        // Slot already known to some person: keep that assignment.
-        ESP_LOGW(TAG, "Could not assign finger %u: %s", slot, err.c_str());
+void PeopleManager::onFingerEnrolled(uint16_t slot, bool viaButton) {
+    {
+        std::lock_guard<std::mutex> lock(m_mx);
+        // The board button never assigns to a person, whatever was started in the web UI before.
+        const uint16_t pid = viaButton ? 0 : m_finger_pid;
+        const std::string label = viaButton || m_finger_label.empty() ? "Finger " + std::to_string(slot) : m_finger_label;
+        const std::string err = m_model.assignNewFinger(pid, slot, label);
+        if (!err.empty()) ESP_LOGW(TAG, "Could not assign finger %u: %s", slot, err.c_str());
+        save();
     }
-    save();
+    EventFingerprint f{.id = slot, .score = 0};
+    std::vector<uint8_t> d;
+    alpaca::serialize(f, d);
+    AppEventLoop::publish(FINGERPRINT_EVENT, FINGERPRINT_ENROLLED, d.data(), d.size());
+}
+
+bool PeopleManager::isFingerAllowed(uint16_t slot) const {
+    std::lock_guard<std::mutex> lock(m_mx);
+    return m_model.decide(CredType::Finger, std::to_string(slot)) == Access::Allowed;
 }
 
 void PeopleManager::onFingerSlots(const std::vector<uint16_t>& slots) {
@@ -155,7 +150,7 @@ void PeopleManager::onFingerSlots(const std::vector<uint16_t>& slots) {
     for (uint16_t slot : slots) {
         const std::string id = std::to_string(slot);
         if (m_model.findByCredential(CredType::Finger, id)) continue;
-        std::string err = m_model.addCredential(unassignedPid(), CredType::Finger, id, "Finger " + id, true);
+        std::string err = m_model.addCredential(m_model.unassigned(), CredType::Finger, id, "Finger " + id, true);
         if (err.empty()) changed = true;
     }
     if (changed) save();
@@ -185,13 +180,37 @@ bool PeopleManager::authorizeFinger(uint16_t slot, std::string& who) {
 
 // ---------------------------------------------------------------- NFC tags and Home Key
 
-bool PeopleManager::allowHomeKeyTap(const std::vector<uint8_t>& endpointId) {
+PeopleManager::HomeKeyTap PeopleManager::handleHomeKeyTap(const std::vector<uint8_t>& endpointId) {
+    const std::string id = people::Model::toHex(endpointId);
+    std::string who, label;
     {
         std::lock_guard<std::mutex> lock(m_mx);
         expireLearn();
-        if (m_learn == Learn::HomeKey) return true;
+        const int64_t now = esp_timer_get_time();
+        if (m_learn == Learn::HomeKey) {
+            const std::string err = m_model.addCredential(m_learn_pid, CredType::HomeKey, id, m_learn_label, true);
+            m_learn = Learn::None;
+            m_learn_result = err.empty() ? "Home Key gespeichert" : err;
+            m_learned_hk = id;
+            m_learned_hk_until = now + LEARNED_GRACE_US;
+            if (err.empty()) save();
+            return HomeKeyTap::Learned;
+        }
+        // The phone may still lie on the reader: do not open the door with the learning tap.
+        if (id == m_learned_hk && now < m_learned_hk_until) return HomeKeyTap::Learned;
+
+        const people::Credential* c = nullptr;
+        const people::Person* p = m_model.findByCredential(CredType::HomeKey, id, &c);
+        if (!p) {
+            ESP_LOGW(TAG, "Home Key %s is not assigned to a person, denying.", id.c_str());
+            return HomeKeyTap::Denied;
+        }
+        if (p->enabled && c->canUnlock) return HomeKeyTap::Allowed;   // reported by onNfcTap()
+        who = p->name;
+        label = c->label;
     }
-    return authorizeHomeKey(endpointId);
+    publishAccess(who, "homekey", label, false);
+    return HomeKeyTap::Denied;
 }
 
 bool PeopleManager::authorizeHomeKey(const std::vector<uint8_t>& endpointId) {
@@ -234,12 +253,11 @@ void PeopleManager::onNfcTap(const uint8_t* data, size_t size) {
     {
         std::lock_guard<std::mutex> lock(m_mx);
         expireLearn();
-        const Learn want = (type == CredType::Tag) ? Learn::Tag : Learn::HomeKey;
-        if (m_learn == want) {
-            const bool canUnlock = (type == CredType::HomeKey);   // tags start blocked, see class comment
-            std::string err = m_model.addCredential(m_learn_pid, type, id, m_learn_label, canUnlock);
+        if (type == CredType::Tag && m_learn == Learn::Tag) {   // Home Keys: see handleHomeKeyTap()
+            // tags start blocked, see class comment
+            std::string err = m_model.addCredential(m_learn_pid, type, id, m_learn_label, false);
             m_learn = Learn::None;
-            m_learn_result = err.empty() ? (type == CredType::Tag ? "Tag gespeichert" : "Home Key gespeichert") : err;
+            m_learn_result = err.empty() ? "Tag gespeichert" : err;
             if (err.empty()) save();
             return;
         }
@@ -268,12 +286,13 @@ void PeopleManager::publishAccess(const std::string& person, const char* method,
 
 std::string PeopleManager::listJson(bool canModify) {
     FingerprintManager::Status fs;
-    if (m_fp) fs = m_fp->status();
+    FingerprintManager* const fp = m_fp;
+    if (fp) fs = fp->status();
 
     std::lock_guard<std::mutex> lock(m_mx);
     expireLearn();
     auto root = JsonBuilder::object();
-    root.addBool("success", true).addBool("canModify", canModify).addBool("fingerprintAvailable", m_fp != nullptr);
+    root.addBool("success", true).addBool("canModify", canModify).addBool("fingerprintAvailable", fp && fp->connected());
     root.withObject("fingerprint", [&](JsonBuilder& o) {
         o.addString("state", stateName(fs.state)).addString("message", fs.message.c_str()).addNumber("slot", fs.slot);
     });
@@ -285,6 +304,7 @@ std::string PeopleManager::listJson(bool canModify) {
          .addString("result", m_learn_result.c_str());
     });
     root.withArray("people", [&](JsonBuilder& arr) {
+        if (!canModify) return;   // names and copyable tag UIDs only for a protected web interface
         for (const auto& p : m_model.all()) {
             auto po = JsonBuilder::object();
             po.addNumber("pid", p.pid).addString("name", p.name.c_str()).addBool("enabled", p.enabled);
@@ -315,6 +335,8 @@ bool PeopleManager::handleAction(cJSON* body, std::string& error) {
     CredType type = CredType::Finger;
     const bool hasType = parseType(getStr(body, "type"), type);
 
+    FingerprintManager* const fp = m_fp;
+
     std::lock_guard<std::mutex> lock(m_mx);
     expireLearn();
 
@@ -336,9 +358,9 @@ bool PeopleManager::handleAction(cJSON* body, std::string& error) {
         std::vector<uint16_t> slots;
         for (const auto& c : p->creds)
             if (c.type == CredType::Finger) slots.push_back(uint16_t(std::atoi(c.id.c_str())));
-        if (!slots.empty() && !m_fp) { error = "Fingerabdruck-Sensor ist nicht aktiv"; return false; }
+        if (!slots.empty() && !fp) { error = "Fingerabdruck-Sensor ist nicht aktiv"; return false; }
         for (uint16_t s : slots) {
-            if (!m_fp->requestDelete(s)) { error = "Sensor ist beschaeftigt, bitte kurz warten"; return false; }
+            if (!fp->requestDelete(s)) { error = "Sensor beschaeftigt oder nicht verbunden"; return false; }
         }
         std::vector<people::Credential> removed;
         error = m_model.removePerson(pid, &removed);
@@ -354,7 +376,7 @@ bool PeopleManager::handleAction(cJSON* body, std::string& error) {
         if (type == CredType::Finger) {
             const std::string cid = people::Model::canonicalId(type, id);
             if (cid.empty() || !m_model.findByCredential(type, cid)) { error = "Eintrag nicht gefunden"; return false; }
-            if (!m_fp || !m_fp->requestDelete(uint16_t(std::atoi(cid.c_str())))) {
+            if (!fp || !fp->requestDelete(uint16_t(std::atoi(cid.c_str())))) {
                 error = "Sensor nicht verfuegbar oder beschaeftigt";
                 return false;
             }
@@ -368,11 +390,11 @@ bool PeopleManager::handleAction(cJSON* body, std::string& error) {
         error = m_model.addCredential(pid, CredType::Tag, id, label ? label : "Tag", false);
     } else if (a == "learn_finger") {
         if (!hasPid || !m_model.find(pid)) { error = "Person nicht gefunden"; return false; }
-        if (!m_fp) { error = "Fingerabdruck-Sensor ist nicht aktiv"; return false; }
-        if (!m_fp->requestEnroll()) { error = "Sensor ist beschaeftigt"; return false; }
-        m_learn_finger = true;
-        m_learn_pid = pid;
-        m_learn_label = label ? label : "";
+        if (!m_model.hasRoom(pid)) { error = "Zu viele Eintraege fuer diese Person"; return false; }
+        if (!fp) { error = "Fingerabdruck-Sensor ist nicht aktiv"; return false; }
+        if (!fp->requestEnroll()) { error = "Sensor beschaeftigt oder nicht verbunden"; return false; }
+        m_finger_pid = pid;
+        m_finger_label = label ? label : "";
         m_learn_result.clear();
         return true;                                   // saved by onFingerEnrolled()
     } else if (a == "learn_tag" || a == "learn_homekey") {
@@ -388,7 +410,7 @@ bool PeopleManager::handleAction(cJSON* body, std::string& error) {
         m_learn_result.clear();
         return true;
     } else if (a == "delete_all_fingers") {
-        if (!m_fp || !m_fp->requestDeleteAll()) { error = "Sensor nicht verfuegbar oder beschaeftigt"; return false; }
+        if (!fp || !fp->requestDeleteAll()) { error = "Sensor nicht verfuegbar oder beschaeftigt"; return false; }
         std::vector<uint16_t> none;
         m_model.pruneFingers(none);
     } else {

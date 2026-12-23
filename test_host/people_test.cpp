@@ -95,6 +95,45 @@ int main() {
     CHECK(!mv.moveCredential(CredType::Finger, "5", 999).empty());
   }
 
+  // a reused sensor slot must not inherit the rights of its former owner
+  {
+    Model re;
+    uint16_t a = 0, b = 0;
+    CHECK(re.addPerson("A", &a).empty());
+    CHECK(re.addPerson("B", &b).empty());
+    CHECK(re.addCredential(a, CredType::Finger, "0", "alt", true).empty());
+    CHECK(re.assignNewFinger(0, 0, "neu").empty());                       // board button: no person
+    CHECK(re.decide(CredType::Finger, "0") == Access::Blocked);
+    CHECK(re.find(a)->creds.empty());
+    CHECK(re.assignNewFinger(b, 1, "Daumen").empty());
+    CHECK(re.findByCredential(CredType::Finger, "1")->pid == b);
+    CHECK(re.decide(CredType::Finger, "1") == Access::Allowed);
+    CHECK(re.assignNewFinger(999, 2, "x").empty());                       // person deleted meanwhile
+    CHECK(re.decide(CredType::Finger, "2") == Access::Blocked);
+  }
+
+  // the reserved person: always blocked, cannot be faked, holds a full sensor
+  {
+    Model u;
+    CHECK(!u.addPerson(Model::UNASSIGNED).empty());
+    uint16_t a = 0;
+    CHECK(u.addPerson("A", &a).empty());
+    CHECK(!u.renamePerson(a, Model::UNASSIGNED).empty());
+    const uint16_t un = u.unassigned();
+    CHECK(un != 0 && un == u.unassigned());
+    CHECK(!u.setEnabled(un, true).empty());
+    CHECK(!u.renamePerson(un, "B").empty());
+    for (int i = 0; i < 200; ++i) CHECK(u.addCredential(un, CredType::Finger, std::to_string(i), "f", true).empty());
+    CHECK(u.decide(CredType::Finger, "199") == Access::Blocked);
+    CHECK(u.moveCredential(CredType::Finger, "199", a).empty());
+    CHECK(u.decide(CredType::Finger, "199") == Access::Allowed);
+    Model full;
+    for (size_t i = 0; i < Model::MAX_PEOPLE; ++i) CHECK(full.addPerson("p" + std::to_string(i)).empty());
+    CHECK(full.unassigned() != 0);
+    Model copy;
+    CHECK(copy.parse(u.serialize()) && copy.unassigned() == un);
+  }
+
   // hex helper
   CHECK(Model::toHex({0x04, 0xA1, 0x0F}) == "04A10F");
   std::printf(failures ? "%d FAILURES\n" : "all tests passed\n", failures);
