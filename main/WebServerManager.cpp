@@ -11,6 +11,7 @@
 #include "EthernetDriver.hpp"
 #include "fmt/ranges.h"
 #include "PeopleManager.hpp"
+#include "SameOrigin.hpp"
 #include "WebServerManager.hpp"
 #include "ConfigManager.hpp"
 #include "automation/AutomationRegistry.hpp"
@@ -74,6 +75,25 @@ static bool isJsonRequest(httpd_req_t *req) {
   char ctype[40] = {0};
   return httpd_req_get_hdr_value_str(req, "Content-Type", ctype, sizeof(ctype)) == ESP_OK &&
          std::string_view(ctype).starts_with("application/json");
+}
+
+static bool fromForeignPage(httpd_req_t *req) {
+  char origin[128] = {0}, host[128] = {0};
+  const esp_err_t err = httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin));
+  if (err == ESP_ERR_NOT_FOUND) return false;
+  if (err != ESP_OK || httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK) return true;
+  return !isSameOrigin(origin, host);
+}
+
+/** Wraps handlers that change something: refuses requests started by a page of another site. */
+template <esp_err_t (*Handler)(httpd_req_t *)>
+static esp_err_t sameOriginOnly(httpd_req_t *req) {
+  if (fromForeignPage(req)) {
+    httpd_resp_set_status(req, "403 Forbidden");
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, "{\"success\":false,\"error\":\"Cross-site request refused\"}");
+  }
+  return Handler(req);
 }
 
 inline std::optional<std::string> check_pin_reassignment(uint8_t incoming_pin,
@@ -443,6 +463,23 @@ bool WebServerManager::basicAuth(httpd_req_t* req){
   return authReq == m_authDigest;
 }
 
+#ifndef CONFIG_HTTPD_WS_PRE_HANDSHAKE_CB_SUPPORT
+#error "Enable CONFIG_HTTPD_WS_PRE_HANDSHAKE_CB_SUPPORT: without it nobody checks the login of a WebSocket client"
+#endif
+/** Login check for the WebSocket. esp_http_server does not call the URI handler for the handshake request. */
+esp_err_t WebServerManager::ws_pre_handshake_cb(httpd_req_t *req) {
+  WebServerManager *instance = getInstance(req);
+  if (!instance || fromForeignPage(req)) return ESP_FAIL;
+  if (instance->basicAuth(req)) return ESP_OK;
+  // Not every browser sends the login with a WebSocket request, but all send the cookie set with the page.
+  char sessionId[65] = {};
+  size_t sessionIdLen = sizeof(sessionId);
+  if (httpd_req_get_cookie_val(req, "sessionId", sessionId, &sessionIdLen) == ESP_OK &&
+      instance->m_sessionId == sessionId) return ESP_OK;
+  sendAuthFailure(req);
+  return ESP_FAIL;
+}
+
 // ============================================================================
 // Route Setup
 // ============================================================================
@@ -504,30 +541,30 @@ void WebServerManager::setupRoutes() {
 
       // Configuration endpoints
       {"/config", HTTP_GET, handleGetConfig, this},
-      {"/config/clear", HTTP_POST, handleClearConfig, this},
-      {"/config/save", HTTP_POST, handleSaveConfig, this},
+      {"/config/clear", HTTP_POST, sameOriginOnly<handleClearConfig>, this},
+      {"/config/save", HTTP_POST, sameOriginOnly<handleSaveConfig>, this},
       {"/eth_get_config", HTTP_GET, handleGetEthConfig, this},
       {"/automation/schema", HTTP_GET, handleAutomationSchema, this},
       {"/nfc_get_presets", HTTP_GET, handleGetNfcPresets, this},
 
       // Action endpoints
-      {"/reboot_device", HTTP_POST, handleReboot, this},
+      {"/reboot_device", HTTP_POST, sameOriginOnly<handleReboot>, this},
       {"/people_data", HTTP_GET, handlePeopleGet, this}, // "/people" is the UI page
-      {"/people_data", HTTP_POST, handlePeopleAction, this},
-      {"/reset_hk_pair", HTTP_GET, handleHKReset, this},
-      {"/reset_wifi_cred", HTTP_GET, handleWifiReset, this},
-      {"/start_config_ap", HTTP_GET, handleStartConfigAP, this},
+      {"/people_data", HTTP_POST, sameOriginOnly<handlePeopleAction>, this},
+      {"/reset_hk_pair", HTTP_POST, sameOriginOnly<handleHKReset>, this},
+      {"/reset_wifi_cred", HTTP_POST, sameOriginOnly<handleWifiReset>, this},
+      {"/start_config_ap", HTTP_POST, sameOriginOnly<handleStartConfigAP>, this},
 
       // WebSocket
       {"/ws", HTTP_GET, handleWebSocket, this, true},
 
       // OTA endpoints
-      {"/ota/*", HTTP_POST, handleOTAUpload, this},
+      {"/ota/*", HTTP_POST, sameOriginOnly<handleOTAUpload>, this},
 
       // Certificate endpoints
-      {"/certificates", HTTP_POST, handleCertificateUpload, this},
+      {"/certificates", HTTP_POST, sameOriginOnly<handleCertificateUpload>, this},
       {"/certificates", HTTP_GET, handleCertificateStatus, this},
-      {"/certificates", HTTP_DELETE, handleCertificateDelete, this},
+      {"/certificates", HTTP_DELETE, sameOriginOnly<handleCertificateDelete>, this},
 
       // Catch-all (must be last)
       {"/*", HTTP_GET, handleRootOrHash, this}};
@@ -540,6 +577,7 @@ void WebServerManager::setupRoutes() {
 #ifdef CONFIG_HTTPD_WS_SUPPORT
     uri.is_websocket = r.is_ws;
     if (r.is_ws) {
+      uri.ws_pre_handshake_cb = ws_pre_handshake_cb;
       uri.ws_post_handshake_cb = ws_post_handshake_cb;
     }
 #endif
@@ -2139,12 +2177,7 @@ esp_err_t WebServerManager::handleWebSocket(httpd_req_t *req) {
     return ESP_FAIL;
 
   if (req->method == HTTP_GET) {
-    char sessionId[65] = {};
-    size_t sessionIdLen = sizeof(sessionId);
-    esp_err_t err = httpd_req_get_cookie_val(req, "sessionId", sessionId, &sessionIdLen);
-    if(!instance->basicAuth(req) && (err != ESP_OK || strncmp(sessionId, instance->m_sessionId.c_str(), sessionIdLen) != 0)){
-      return sendAuthFailure(req);
-    }
+    if (const esp_err_t err = ws_pre_handshake_cb(req); err != ESP_OK) return err;
 
     // Handshake check succeeded. Returning ESP_OK completes the handshake.
     // The server will invoke WebServerManager::ws_post_handshake_cb immediately after.

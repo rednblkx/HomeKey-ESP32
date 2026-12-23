@@ -235,6 +235,9 @@ public:
     return out;
   }
 
+  /** Empty string = usable as a name or label, otherwise the reason. */
+  static std::string checkLabel(const std::string& raw) { std::string out; return cleanName(raw, out); }
+
   static std::string toHex(const std::vector<uint8_t>& bytes) {
     static const char* d = "0123456789ABCDEF";
     std::string s;
@@ -315,7 +318,7 @@ private:
     while (b > a && (raw[b - 1] == ' ' || raw[b - 1] == '\t')) --b;
     out = raw.substr(a, b - a);
     if (out.empty()) return "Name darf nicht leer sein";
-    if (out.size() > MAX_NAME_BYTES) return "Name zu lang";
+    if (out.size() > MAX_NAME_BYTES) return "Name zu lang (hoechstens 31 Zeichen, Umlaute zaehlen doppelt)";
     for (unsigned char ch : out) if (ch < 0x20 || ch == 0x7F) return "Name enthaelt Steuerzeichen";
     return "";
   }

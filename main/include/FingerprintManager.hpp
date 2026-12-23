@@ -72,7 +72,11 @@ public:
 
     // ---- thread safe commands, executed by the sensor task (return false when busy / invalid) ----
     bool requestEnroll();
-    bool requestDelete(uint16_t slot);
+    /** All or nothing. */
+    bool requestDelete(const std::vector<uint16_t>& slots);
+    /** Would requestDelete() be accepted right now? */
+    bool canDelete() const;
+    bool canDeleteAll() const;
     bool requestDeleteAll();
     bool requestRefresh();
     /** Accepts the connected sensor as the new one. All finger assignments are dropped. */
@@ -94,6 +98,8 @@ private:
     static constexpr uint32_t ENROLL_FINGER_TIMEOUT_MS = 15000;
 
     static constexpr uint32_t RECONNECT_FAST_TRIES = 20;     // every 0.5 s, afterwards every 10 s
+    static constexpr uint32_t STATUS_SHOWN_MS = 60000;       // how long "stored" / "failed" stays visible
+    static constexpr uint32_t BAD_IMAGES_MS = 5000;          // then the sensor is wet or dirty, not touched
     static constexpr uint32_t REPLY_TIMEOUT_MS = 1000;       // the manual allows 500 ms for Img2Tz alone
     static constexpr uint32_t FLASH_TIMEOUT_MS = 3000;       // commands that write the sensor's flash
     static constexpr uint32_t MAX_COMM_ERRORS = 10;          // consecutive, then the sensor counts as lost
@@ -144,6 +150,8 @@ private:
 
     std::vector<GPIOAllocator::GPIOLease> m_leases;
     GPIOAllocator::GPIOLease m_enroll_pin;
+    int m_resting = -1;    // slot that was already handled and has not been lifted yet (sensor task only)
+    int64_t m_status_at = 0;
     bool m_uart_installed = false;
     TaskHandle_t m_task = nullptr;
     PairingStore m_pairing;

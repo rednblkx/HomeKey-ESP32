@@ -55,8 +55,10 @@
 	}
 	function mv(c: C) {
 		const n = ask('Person: ' + d!.people.map((p) => p.name).join(', '))?.toLowerCase();
+		if (!n) return;
 		const p = d!.people.find((p) => p.name.toLowerCase() === n);
-		if (p) act({ action: 'move_credential', type: c.type, id: c.id, pid: p.pid });
+		if (!p) notifications.addError('Person nicht gefunden');
+		else act({ action: 'move_credential', type: c.type, id: c.id, pid: p.pid });
 	}
 	function rm(c: C) {
 		if (confirm(`"${c.label}" löschen?`)) act({ action: 'delete_credential', type: c.type, id: c.id });

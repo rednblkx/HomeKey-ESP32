@@ -55,6 +55,9 @@ Default pinout table for ESP32 with PN532 over SPI:
 
 #### 2.1.2. PN7161 Module Wiring (SPI Mode)
 
+> [!CAUTION]
+> Olimex ESP32-POE / ESP32-POE-ISO: do not use this table, GPIO18, 19 and 23 belong to Ethernet there. See `FINGERPRINT.md` in the repository for a pin plan.
+
 PN7161 NFC controller communicate over SPI and require two additional control pins: **IRQ** (Interrupt Request) and **VEN** (Enable/Reset).
 
 | ESP32 Pin | PN7161 Pin |

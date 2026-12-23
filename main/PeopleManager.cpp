@@ -19,6 +19,8 @@ constexpr const char* NVS_NS = "people";
 constexpr const char* NVS_KEY = "db";
 constexpr const char* NVS_KEY_TOKEN = "fp_token";
 constexpr size_t MAX_DB_BYTES = 16384;
+constexpr const char* NVS_KEY_BAD = "db_bad";
+constexpr const char* STILL_IN_SENSOR = "Aus der Liste entfernt, aber noch im Sensor (bleibt gesperrt)";
 constexpr const char* SAVE_FAILED = "Speichern fehlgeschlagen, bitte wiederholen";
 
 const char* typeName(CredType t) {
@@ -79,20 +81,38 @@ PeopleManager* PeopleManager::instance() { return s_instance; }
 void PeopleManager::load() {
     std::lock_guard<std::mutex> lock(m_mx);
     nvs_handle handle;
-    if (nvs_open(NVS_NS, NVS_READONLY, &handle) != ESP_OK) return;
+    esp_err_t err = nvs_open(NVS_NS, NVS_READONLY, &handle);
+    if (err == ESP_ERR_NVS_NOT_FOUND) return;   // first start
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "Opening the people data failed: %d. Changes are refused until the next restart.", err);
+        m_unreadable = true;
+        return;
+    }
     size_t len = 0;
-    if (nvs_get_blob(handle, NVS_KEY, nullptr, &len) == ESP_OK && len > 0 && len < MAX_DB_BYTES) {
-        std::string text(len, '\0');
-        if (nvs_get_blob(handle, NVS_KEY, text.data(), &len) == ESP_OK) {
-            text.resize(len);
-            if (!m_model.parse(text)) ESP_LOGE(TAG, "Stored people data is corrupt, starting empty.");
-        }
+    std::string text;
+    err = nvs_get_blob(handle, NVS_KEY, nullptr, &len);
+    if (err == ESP_OK && len > 0) {
+        text.resize(len);
+        err = nvs_get_blob(handle, NVS_KEY, text.data(), &len);
     }
     nvs_close(handle);
+    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {
+        ESP_LOGE(TAG, "Reading the people data failed: %d. Changes are refused until the next restart.", err);
+        m_unreadable = true;
+        return;
+    }
+    if (!m_model.parse(text)) {
+        ESP_LOGE(TAG, "Stored people data is damaged, starting empty. A copy is kept as '%s'.", NVS_KEY_BAD);
+        if (nvs_open(NVS_NS, NVS_READWRITE, &handle) == ESP_OK) {
+            if (nvs_set_blob(handle, NVS_KEY_BAD, text.data(), text.size()) == ESP_OK) nvs_commit(handle);
+            nvs_close(handle);
+        }
+    }
     ESP_LOGI(TAG, "Loaded %u people.", (unsigned)m_model.all().size());
 }
 
 bool PeopleManager::save() {
+    if (m_unreadable) { ESP_LOGE(TAG, "Not saving: the stored people could not be read."); return false; }
     const std::string text = m_model.serialize();
     if (text.size() >= MAX_DB_BYTES) { ESP_LOGE(TAG, "People data too big: %u bytes.", (unsigned)text.size()); return false; }
     nvs_handle handle;
@@ -180,6 +200,10 @@ bool PeopleManager::onFingerEnrolled(uint16_t slot, bool viaButton) {
             m_dirty = true;
             return false;
         }
+        if (!viaButton) {
+            const people::Person* owner = m_model.findByCredential(CredType::Finger, std::to_string(slot));
+            if (!owner || owner->pid != pid) m_learn_result = "Finger gespeichert, aber keiner Person zugeordnet (gesperrt)";
+        }
     }
     EventFingerprint f{.id = slot, .score = 0};
     std::vector<uint8_t> d;
@@ -243,13 +267,16 @@ PeopleManager::HomeKeyTap PeopleManager::handleHomeKeyTap(const std::vector<uint
             std::string err = m_model.addCredential(m_learn_pid, CredType::HomeKey, id, m_learn_label, true);
             if (err.empty() && !saveOrRestore(std::move(before))) err = SAVE_FAILED;
             m_learn = Learn::None;
-            m_learn_result = err.empty() ? "Home Key gespeichert" : err;
+            m_learn_result = err.empty() ? "Home Key gespeichert. iPhone wegnehmen, es oeffnet erst nach 15 Sekunden" : err;
             m_learned_hk = id;
             m_learned_hk_until = now + LEARNED_GRACE_US;
             return HomeKeyTap::Learned;
         }
         // The phone may still lie on the reader: do not open the door with the learning tap.
-        if (id == m_learned_hk && now < m_learned_hk_until) return HomeKeyTap::Learned;
+        if (id == m_learned_hk && now < m_learned_hk_until) {
+            m_learned_hk_until = now + LEARNED_GRACE_US;
+            return HomeKeyTap::Learned;
+        }
 
         const people::Credential* c = nullptr;
         const people::Person* p = m_model.findByCredential(CredType::HomeKey, id, &c);
@@ -402,6 +429,8 @@ bool PeopleManager::handleAction(cJSON* body, std::string& error) {
     std::lock_guard<std::mutex> lock(m_mx);
     expireLearn();
     people::Model before = m_model;
+    std::vector<uint16_t> wipe;                        // fingers to delete from the sensor once the change is stored
+    bool wipeAll = false;
 
     if (a == "add_person") {
         if (!name) { error = "Name fehlt"; return false; }
@@ -417,14 +446,10 @@ bool PeopleManager::handleAction(cJSON* body, std::string& error) {
         if (!hasPid) { error = "Person fehlt"; return false; }
         const people::Person* p = m_model.find(pid);
         if (!p) { error = "Person nicht gefunden"; return false; }
-        // Make sure the sensor can accept the deletions before touching the model.
-        std::vector<uint16_t> slots;
         for (const auto& c : p->creds)
-            if (c.type == CredType::Finger) slots.push_back(uint16_t(std::atoi(c.id.c_str())));
-        if (!slots.empty() && !fp) { error = "Fingerabdruck-Sensor ist nicht aktiv"; return false; }
-        for (uint16_t s : slots) {
-            if (!fp->requestDelete(s)) { error = "Sensor beschaeftigt oder nicht verbunden"; return false; }
-        }
+            if (c.type == CredType::Finger) wipe.push_back(uint16_t(std::atoi(c.id.c_str())));
+        if (!wipe.empty() && !fp) { error = "Fingerabdruck-Sensor ist nicht aktiv"; return false; }
+        if (!wipe.empty() && !fp->canDelete()) { error = "Sensor beschaeftigt oder nicht verbunden"; return false; }
         std::vector<people::Credential> removed;
         error = m_model.removePerson(pid, &removed);
         if (m_learn != Learn::None && m_learn_pid == pid) {
@@ -444,10 +469,8 @@ bool PeopleManager::handleAction(cJSON* body, std::string& error) {
         if (type == CredType::Finger) {
             const std::string cid = people::Model::canonicalId(type, id);
             if (cid.empty() || !m_model.findByCredential(type, cid)) { error = "Eintrag nicht gefunden"; return false; }
-            if (!fp || !fp->requestDelete(uint16_t(std::atoi(cid.c_str())))) {
-                error = "Sensor nicht verfuegbar oder beschaeftigt";
-                return false;
-            }
+            if (!fp || !fp->canDelete()) { error = "Sensor nicht verfuegbar oder beschaeftigt"; return false; }
+            wipe.push_back(uint16_t(std::atoi(cid.c_str())));
         }
         error = m_model.removeCredential(type, id);
     } else if (a == "move_credential") {
@@ -459,6 +482,7 @@ bool PeopleManager::handleAction(cJSON* body, std::string& error) {
     } else if (a == "learn_finger") {
         if (!hasPid || !m_model.find(pid)) { error = "Person nicht gefunden"; return false; }
         if (!m_model.hasRoom(pid)) { error = "Zu viele Eintraege fuer diese Person"; return false; }
+        if (label && *label && !(error = people::Model::checkLabel(label)).empty()) return false;
         if (!fp) { error = "Fingerabdruck-Sensor ist nicht aktiv"; return false; }
         if (!fp->requestEnroll()) { error = "Sensor beschaeftigt oder nicht verbunden"; return false; }
         m_finger_pid = pid;
@@ -467,6 +491,8 @@ bool PeopleManager::handleAction(cJSON* body, std::string& error) {
         return true;                                   // saved by onFingerEnrolled()
     } else if (a == "learn_tag" || a == "learn_homekey") {
         if (!hasPid || !m_model.find(pid)) { error = "Person nicht gefunden"; return false; }
+        if (!m_model.hasRoom(pid)) { error = "Zu viele Eintraege fuer diese Person"; return false; }
+        if (label && *label && !(error = people::Model::checkLabel(label)).empty()) return false;
         m_learn = (a == "learn_tag") ? Learn::Tag : Learn::HomeKey;
         m_learn_pid = pid;
         m_learn_label = (label && *label) ? label : (a == "learn_tag" ? "Tag" : "iPhone");
@@ -481,7 +507,8 @@ bool PeopleManager::handleAction(cJSON* body, std::string& error) {
         if (!fp || !fp->requestPair()) { error = "Sensor nicht verfuegbar oder beschaeftigt"; return false; }
         return true;                                   // assignments are dropped by onFingerSlots()
     } else if (a == "delete_all_fingers") {
-        if (!fp || !fp->requestDeleteAll()) { error = "Sensor nicht verfuegbar oder beschaeftigt"; return false; }
+        if (!fp || !fp->canDeleteAll()) { error = "Sensor nicht verfuegbar oder beschaeftigt"; return false; }
+        wipeAll = true;
         std::vector<uint16_t> none;
         m_model.pruneFingers(none);
     } else {
@@ -490,6 +517,14 @@ bool PeopleManager::handleAction(cJSON* body, std::string& error) {
     }
 
     if (!error.empty()) return false;
-    if (!saveOrRestore(std::move(before))) { error = SAVE_FAILED; return false; }
+    if (!saveOrRestore(std::move(before))) {
+        error = m_unreadable ? "Personenliste nicht lesbar, bitte Geraet neu starten" : SAVE_FAILED;
+        return false;
+    }
+    // Only now: a finger that is gone from the sensor cannot be brought back by a retry.
+    if ((wipeAll && !fp->requestDeleteAll()) || (!wipe.empty() && !fp->requestDelete(wipe))) {
+        error = STILL_IN_SENSOR;
+        return false;
+    }
     return true;
 }

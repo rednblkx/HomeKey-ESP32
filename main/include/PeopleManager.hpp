@@ -59,7 +59,7 @@ public:
 
 private:
     static constexpr const char* TAG = "PeopleManager";
-    static constexpr int64_t LEARNED_GRACE_US = 5LL * 1000 * 1000;
+    static constexpr int64_t LEARNED_GRACE_US = 15LL * 1000 * 1000;   // longer than the 10 s after which the reader drops a resting phone
     static constexpr int64_t LEARN_TIMEOUT_US = 30LL * 1000 * 1000;
     enum class Learn : uint8_t { None, Tag, HomeKey };   // fingers are tracked via m_finger_pid
 
@@ -78,6 +78,7 @@ private:
 
     mutable std::mutex m_mx;
     people::Model m_model;
+    bool m_unreadable = false;       // stored people could not be read: never overwrite them
     bool m_dirty = false;            // m_model holds changes that could not be stored yet
     std::atomic<FingerprintManager*> m_fp{nullptr};
     UnlockFn m_unlock;

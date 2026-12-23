@@ -23,7 +23,7 @@ export async function rebootDevice() {
 export async function resetPairings() {
   try {
     const response = await fetch(`/reset_hk_pair`, {
-      method: 'GET'
+      method: 'POST'
     });
 
     if (!response.ok) {
@@ -40,7 +40,7 @@ export async function resetPairings() {
 export async function resetWifi() {
   try {
     const response = await fetch("/reset_wifi_cred", {
-      method: 'GET'
+      method: 'POST'
     });
 
     if (!response.ok) {
@@ -57,7 +57,7 @@ export async function resetWifi() {
 export async function startConfigAP() {
   try {
     const response = await fetch("/start_config_ap", {
-      method: 'GET'
+      method: 'POST'
     });
 
     if (!response.ok) {

@@ -267,6 +267,7 @@ void FingerprintManager::set_status(EnrollState s, const char* msg, uint16_t slo
     m_status.state = s;
     m_status.message = msg;
     m_status.slot = slot;
+    m_status_at = now_ms();
     if (s == EnrollState::Done || s == EnrollState::Failed || s == EnrollState::Idle) m_busy = false;
 }
 
@@ -295,6 +296,7 @@ bool FingerprintManager::enroll(bool via_button) {
         if (search(1, dup_id, score) == grow::CONF_OK) {
             ESP_LOGW(TAG, "Enroll: finger is already stored as slot %u.", dup_id);
             fail = "Dieser Finger ist schon gespeichert";
+            m_resting = dup_id;   // enrolling must not open the door when the finger stays on
             ok = false;
         }
     }
@@ -335,6 +337,7 @@ bool FingerprintManager::enroll(bool via_button) {
     if (ok) {
         ESP_LOGI(TAG, "Enroll: stored as slot %u.", id);
         led(grow::LED_FLASHING, grow::LED_BLUE, 0x20, 3);
+        m_resting = id;   // enrolling must not open the door when the finger stays on
         set_status(EnrollState::Done, "Gespeichert", id);
     } else {
         led(grow::LED_FLASHING, grow::LED_RED, 0x20, 3);
@@ -369,11 +372,21 @@ bool FingerprintManager::requestEnroll() {
     m_status = Status{EnrollState::WaitFinger1, 0, "Starte"};
     return true;
 }
-bool FingerprintManager::requestDelete(uint16_t slot) {
+bool FingerprintManager::requestDelete(const std::vector<uint16_t>& slots) {
     std::lock_guard<std::mutex> lock(m_mx);
-    if (!m_connected || !m_trusted || m_busy || slot >= CAPACITY) return false;   // at most CAPACITY entries, no duplicates
-    if (std::find(m_deletes.begin(), m_deletes.end(), slot) == m_deletes.end()) m_deletes.push_back(slot);
+    if (!m_connected || !m_trusted || m_busy) return false;
+    for (uint16_t slot : slots) if (slot >= CAPACITY) return false;
+    for (uint16_t slot : slots)   // no duplicates, so at most CAPACITY entries
+        if (std::find(m_deletes.begin(), m_deletes.end(), slot) == m_deletes.end()) m_deletes.push_back(slot);
     return true;
+}
+bool FingerprintManager::canDelete() const {
+    std::lock_guard<std::mutex> lock(m_mx);
+    return m_connected && m_trusted && !m_busy;
+}
+bool FingerprintManager::canDeleteAll() const {
+    std::lock_guard<std::mutex> lock(m_mx);
+    return m_connected && !m_busy && m_cmd == Cmd::None;
 }
 bool FingerprintManager::requestDeleteAll() {
     std::lock_guard<std::mutex> lock(m_mx);
@@ -395,6 +408,8 @@ bool FingerprintManager::requestPair() {
 }
 FingerprintManager::Status FingerprintManager::status() const {
     std::lock_guard<std::mutex> lock(m_mx);
+    const bool finished = m_status.state == EnrollState::Done || m_status.state == EnrollState::Failed;
+    if (finished && now_ms() - m_status_at > STATUS_SHOWN_MS) return {};
     return m_status;
 }
 
@@ -496,7 +511,8 @@ void FingerprintManager::poll() {
     uint8_t failures = 0;
     int64_t lockout_until = 0;
     uint32_t comm_errors = 0;
-    int resting = -1;   // slot that already matched and has not been lifted: one touch, one match
+    uint8_t clear = 0;        // "no finger" answers in a row
+    int64_t bad_since = 0;    // first of a row of unusable images
 
     while (m_running) {
         handle_commands();
@@ -515,22 +531,26 @@ void FingerprintManager::poll() {
         }
         comm_errors = 0;
         if (c != grow::CONF_OK) {
-            if (c == grow::CONF_NO_FINGER) resting = -1;
+            if (c == grow::CONF_NO_FINGER && ++clear >= 3) { m_resting = -1; bad_since = 0; clear = 0; }
             sleep_ms(100);
             continue;
         }
+        clear = 0;
 
         if (const uint8_t t = img2tz(1); t != grow::CONF_OK) {  // smudged / partial image: just try again
-            // A wet or dirty sensor may never report "no finger"; do not ignore the owner for that.
-            if (t != grow::CONF_LOCAL_TIMEOUT && t != grow::CONF_LOCAL_BAD_REPLY) resting = -1;
+            // One bad image is normal while a finger moves. Only a long row of them means a wet or dirty
+            // sensor that never reports "no finger"; do not ignore the owner for that.
+            if (!bad_since) bad_since = now_ms();
+            else if (now_ms() - bad_since > BAD_IMAGES_MS) m_resting = -1;
             sleep_ms(300);
             continue;
         }
+        bad_since = 0;
         uint16_t id = 0, score = 0;
         const uint8_t s = search(1, id, score);
         if (s == grow::CONF_OK) {
             failures = 0;
-            if (int(id) == resting) { sleep_ms(250); continue; }
+            if (int(id) == m_resting) { sleep_ms(250); continue; }
             if (check_identity() != Identity::Ours) {   // a quickly swapped sensor never lost the connection
                 ESP_LOGW(TAG, "Match from a sensor that is not ours, denying.");
                 led(grow::LED_FLASHING, grow::LED_RED, 0x20, 3);
@@ -541,7 +561,7 @@ void FingerprintManager::poll() {
             if (is_allowed && !is_allowed(id)) led(grow::LED_FLASHING, grow::LED_RED, 0x20, 3);
             else led(grow::LED_ON, grow::LED_BLUE);
             if (on_match) on_match(id, score);
-            resting = wait_finger_removed(3000) ? -1 : int(id);
+            m_resting = wait_finger_removed(3000) ? -1 : int(id);
             led(grow::LED_OFF, grow::LED_BLUE);
         } else if (s == grow::CONF_NOT_FOUND) {
             ESP_LOGI(TAG, "Unknown fingerprint.");
@@ -552,7 +572,7 @@ void FingerprintManager::poll() {
                 lockout_until = now_ms() + FP_LOCKOUT_MS;
                 failures = 0;
             }
-            wait_finger_removed(3000);
+            if (wait_finger_removed(3000)) m_resting = -1;
         } else {
             ESP_LOGW(TAG, "Search failed (0x%02X).", s);
             sleep_ms(200);

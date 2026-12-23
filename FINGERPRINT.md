@@ -1,42 +1,65 @@
 # Fingerprint reader (GROW R503 / R307) — extension
 
 Adds a UART fingerprint reader next to the NFC reader. A matching finger unlocks exactly like an accepted keypad code.
-**Status: experimental. The firmware compiles with ESP-IDF 5.5.7 for `esp32` (the ESP32 target was built, no other target), but it has NOT been tested on hardware.** Only the pure C++ parts have host tests: `GrowProtocol.hpp` (`test_host/grow_test.cpp`) and `PeopleModel.hpp` (`test_host/people_test.cpp`). The web UI builds with bun (`cd data && bun install && bun run build`). Issues and PRs welcome.
+**Status: experimental. The firmware compiles with ESP-IDF 5.5.7 for `esp32` (the ESP32 target was built, no other target), but it has NOT been tested on hardware.** Only the pure C++ parts have host tests: `GrowProtocol.hpp` (`test_host/grow_test.cpp`), `PeopleModel.hpp` (`test_host/people_test.cpp`) and `SameOrigin.hpp` (`test_host/origin_test.cpp`). The web UI builds with bun (`cd data && bun install && bun run build`). Issues and PRs welcome.
 
-## Wiring (UART2)
-| R503 wire | Function | ESP pin (default) |
-|---|---|---|
-| red | VCC | 3V3 |
-| black | GND | GND |
-| yellow | sensor TX | `fingerprintRxPin` = GPIO35 |
-| green | sensor RX | `fingerprintTxPin` = GPIO4 |
-| white | touch power | 3V3 |
+## Wiring on the Olimex ESP32-POE-ISO
+Pin numbers come from the board files of Rev. M to O and the module makers' documents. **Not tested on hardware yet:** check every wire before you switch on.
 
-Check the wire colours against your module's datasheet first.
+**Board:** Rev. M or newer with the WROOM module. On Rev. L a fitted 10 ohm resistor (R42) ties GPIO33 (NFC VEN) to GPIO16, and the WROVER module may use GPIO16 for its PSRAM.
+The rows **EXT1 and EXT2 come without pin headers**: solder two 10-pin headers (2.54 mm) first.
+Look at the component side with the network socket at the bottom: EXT1 is on the left, EXT2 on the right (the side of BUT1). **Pin 1 is the upper end, farthest from the network socket**, with a square pad; "+5V" is printed next to EXT1 pin 1. Never plug or unplug wires while the board has power.
 
-## Settings (misc config)
-`fingerprintEnabled` (default false), `fingerprintTxPin`, `fingerprintRxPin`, `fingerprintEnrollPin` (default 34 = Olimex BUT1, 255 = none).
-Web UI: Misc > "Keypad / Finger". The device reboots after saving.
+### NFC reader (PN7161 MINI, SPI version)
+| Module pin | Board pin | GPIO | Field in the web UI |
+|---|---|---|---|
+| VDD | EXT1 pin 2 (3.3 V) | | |
+| VANT | EXT1 pin 1 (5 V) | | |
+| GND | EXT1 pin 3 | | |
+| SS / NSS | EXT2 pin 6 | 32 | SS Pin |
+| SCK | EXT2 pin 9 | 14 | SCK Pin |
+| MISO | **EXT2 pin 2** | 36 | MISO Pin |
+| MOSI | EXT2 pin 10 | 13 | MOSI Pin |
+| IRQ | EXT2 pin 1 | 39 | IRQ Pin |
+| VEN | EXT2 pin 5 | 33 | VEN Pin |
 
-### Suggested pins on the Olimex ESP32-POE-ISO (from the Rev. M to O board files, not tested on hardware)
-| Signal | GPIO | Note |
-|---|---|---|
-| NFC SCK / MOSI / SS / VEN | 14 / 13 / 32 / 33 | 14 also goes to the SD slot: leave it empty |
-| NFC MISO | 36 | 10k pull-up on the board |
-| NFC IRQ | 39 | 47k/100k divider to 5 V, driven by the PN7161 |
-| Fingerprint RX | 35 | 470k divider + 1 nF: fine for 57600 baud, **not** for SPI MISO |
-| Fingerprint TX | 4 | UEXT pin 3, no pull resistors on the board |
-| Enroll button | 34 | BUT1, 10k pull-up on the board |
+- **VDD never gets 5 V**, that destroys the module. **VANT needs 5 V**: the firmware configures a 5 V RF supply.
+- **Do not take MISO from the UEXT connector.** UEXT pin 4 is also labelled GPIO36 (U1RXD), but it sits behind a diode, which is too slow for the 4 MHz SPI clock.
+- Leave the SD card slot empty, it shares GPIO14. Leave DWL unconnected.
+- The general table in `docs/content/setup.md` (GPIO18, 19, 23) does **not** fit this board: those pins belong to Ethernet.
 
-**Board revision:** use Rev. M or newer with the WROOM module. On Rev. L a fitted 10 ohm resistor (R42) ties GPIO33 (NFC VEN) to GPIO16, and the WROVER module may use GPIO16 for its PSRAM.
+### Fingerprint sensor (R503)
+| Sensor pin (usual wire) | Function | Board pin | GPIO | Field in the web UI |
+|---|---|---|---|---|
+| 1 (red) | VCC | UEXT pin 1 (3.3 V) | | |
+| 6 (white) | touch power | UEXT pin 1 (3.3 V) | | |
+| 2 (black) | GND | UEXT pin 2 | | |
+| 3 (yellow) | sensor TX | EXT2 pin 3 | 35 | ESP RX Pin |
+| 4 (green) | sensor RX | UEXT pin 3 | 4 | ESP TX Pin |
+| 5 (blue) | touch signal | not connected | | |
 
-PN7161 power: VDD to 3.3 V, **VANT to 5 V**. The firmware configures the module for a 5 V RF supply.
-A finger only unlocks, a Home Key tap toggles. If the lock state is not fed back (for example a lock driven through Home Assistant), enable "Always Unlock", otherwise a tap after a finger may lock the door.
+The pin numbers come from the R503 manual. Wire colours differ between suppliers: go by the pin numbers. The enroll button is BUT1 on the board (GPIO34).
+GPIO35 has a 470k divider and 1 nF on the board: fine for this sensor, **not** for SPI.
+
+## First setup
+1. Flash the factory image over USB (`docs/content/setup.md`, chapter 3), with the network cable unplugged.
+2. Join the Wi-Fi `HK_xxxxxx` (password in `docs/content/setup.md`), open `http://192.168.4.1`.
+3. Hardware: reader type PN7161, enter the six NFC pins from the table. Ethernet: enable it, preset "Olimex ESP32-POE". Save, then plug in the network cable.
+4. Open the device in the browser. Under Misc > Security enable web authentication with **your own password**.
+5. Change the two other public default passwords: the **OTA password** (`homespan-ota`, allows new firmware over the network) and the **access point password** (`HomeKey$123$`, the device opens this Wi-Fi when it finds no network).
+6. Misc > "Keypad / Finger": enable the fingerprint reader. The default pins 4 / 35 / 34 match the table. The device reboots.
+7. Page "Personen": add a person, then enrol a finger, a tag and the iPhone. Test each one with the door open.
+8. If the lock state is not fed back (for example a lock driven through Home Assistant), enable "Always Unlock on HomeKey": a finger only unlocks, a Home Key tap toggles and could lock instead.
+
+**Always keep a mechanical key.** When the door opens through Home Assistant, a missing network, MQTT broker or Home Assistant means it does not open, although the sensor lights blue. Messages are not repeated later, so the door never opens late.
+
+Setting names (misc config): `fingerprintEnabled` (default false), `fingerprintTxPin`, `fingerprintRxPin`, `fingerprintEnrollPin` (255 = none).
 
 ## Enrolling
 Physical access only: **short press** the enroll button, place the finger, lift, place it again (LED purple, then blue flashing = stored, red = failed).
 A finger enrolled with the button is never assigned to a person: it stays blocked until you assign it in the web UI.
-One touch counts once: lift the finger before the next access.
+One touch counts once: lift the finger before the next access. A finger that stays on after enrolling does not open.
+Names have at most 31 characters (umlauts count twice).
 **Hold 10 s** = delete all fingerprints (and their assignments). After 5 unknown fingers in a row scanning pauses for 30 s.
 
 ## People (web UI page "Personen")
@@ -44,9 +67,9 @@ Groups credentials by person: each person has named fingers, NFC tags and Home K
 - Add, rename, block/unblock and delete people; deleting a person also deletes their fingers from the sensor.
 - Enroll a finger, learn an NFC tag (hold it to the reader within 30 s) or a Home Key iPhone for a chosen person; rename or delete single entries.
 - Fingers already in the sensor show up under "Nicht zugeordnet" (unassigned, blocked) until you move them to a person ("Zuordnen"). Entries deleted on the sensor are pruned automatically.
-- A blocked person (or finger) no longer unlocks. NFC tags can unlock only if "Oeffnen erlauben" is set; new tags start **off** because a UID can be cloned. **Strict:** fingers, tags and Home Key devices unlock only when assigned to an enabled person. A Home Key iPhone that is not assigned is denied: after updating, assign it once ("Home Key", hold the iPhone to the reader). The learning tap does not move the lock.
+- A blocked person (or finger) no longer unlocks. NFC tags can unlock only if "Oeffnen erlauben" is set; new tags start **off** because a UID can be cloned. **Strict:** fingers, tags and Home Key devices unlock only when assigned to an enabled person. A Home Key iPhone that is not assigned is denied: after updating, assign it once ("Home Key", hold the iPhone to the reader). The learning tap does not move the lock: take the iPhone away, it opens 15 s later at the earliest.
 - On every known credential an `EventPersonAccess` (person, method, label, allowed, opens) is published on `PEOPLE_EVENT` and logged. It is also published over MQTT to `<auth topic>/person` as `{"person","method","label","allowed","opens"}`, so Home Assistant can react per person (open a door station, unlock another lock). Open something only when `opens` is true: `allowed` is also true for a Home Key tap that locks.
-- **Security:** the page works only when web authentication is enabled **and** the default password was changed; otherwise it shows nothing and changes nothing. Do this first: while web authentication is off, anyone on the network can change the device settings and could set a password of their own. Also change the OTA password: the default `homespan-ota` is public and allows new firmware over the network. Without HTTPS the login travels unencrypted. Anyone who can enroll a finger owns a key to the door.
+- **Security:** the page works only when web authentication is enabled **and** the default password was changed; otherwise it shows nothing and changes nothing. Do this first: while web authentication is off, anyone on the network can change the device settings and could set a password of their own. Without HTTPS the login travels unencrypted. Anyone who can enroll a finger owns a key to the door.
 - **Sensor swap:** the sensor only reports a slot number, so a swapped sensor could claim any slot. On first start the firmware stores a random token in the sensor's notepad and checks it on every connect and before every match counts. A different sensor is blocked until you press "Koppeln" on the page, which drops all finger assignments. This stops a plain swap, not somebody who taps the wires of the original sensor and copies the token. Protect the box against opening.
 - If the sensor is missing or drops out, the firmware keeps trying to reconnect (every 10 s).
 - API: `GET /people_data` (state), `POST /people_data` (`Content-Type: application/json`) with `{"action": ...}` (add_person, rename_person, set_enabled, delete_person, learn_finger, learn_tag, learn_homekey, cancel_learn, pair_sensor, rename_credential, move_credential, set_can_unlock, delete_credential, add_tag, delete_all_fingers). Data lives in NVS namespace `people`.
@@ -63,4 +86,4 @@ Groups credentials by person: each person has named fingers, NFC tags and Home K
 The 128 KB web partition (`with_ota.csv`, unchanged) is nearly full: littlefs needs whole 4 KB blocks. With the extra page the zlib output is one block too big. `data/scripts/zopfli.mjs` runs after `vite build` and repacks the `.gz` files with Zopfli (about 4% smaller, same content and features). Zopfli comes with `bun install` (`@gfx/zopfli`), nothing else to install.
 
 ## Build
-`idf.py build` (ESP-IDF >= 5.5). Host tests: `cd test_host && c++ -std=c++20 -I../main/include grow_test.cpp -o grow_test && ./grow_test` (same for `people_test.cpp`).
+`idf.py build` (ESP-IDF >= 5.5). Host tests: `cd test_host && c++ -std=c++20 -I../main/include grow_test.cpp -o grow_test && ./grow_test` (same for `people_test.cpp` and `origin_test.cpp`).

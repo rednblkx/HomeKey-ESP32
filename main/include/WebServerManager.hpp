@@ -183,6 +183,7 @@ private:
                               cJSON *obj);
   static WebServerManager *getInstance(httpd_req_t *req);
   static esp_err_t sendAuthFailure(httpd_req_t *req);
+  static esp_err_t ws_pre_handshake_cb(httpd_req_t *req);
   static esp_err_t ws_post_handshake_cb(httpd_req_t *req);
   static esp_err_t sendJsonError(httpd_req_t *req, const std::string &msg, 
                             const char *status = "400 Bad Request");
