@@ -1,6 +1,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "config.hpp"
+#include "PeopleManager.hpp"
 #include "LockManager.hpp"
 #include "HardwareManager.hpp"
 #include "eventStructs.hpp"
@@ -89,14 +90,16 @@ void LockManager::begin() {
         EventHKTap s = alpaca::deserialize<EventHKTap>(nfc_event.data, ec);
         if (!ec) {
           if (s.status) {
-            if (m_miscConfig.lockAlwaysUnlock) {
-              setTargetState(lockStates::UNLOCKED, Source::NFC);
-            } else if (m_miscConfig.lockAlwaysLock) {
-              setTargetState(lockStates::LOCKED, Source::NFC);
-            } else {
-              int newState = (m_currentState == lockStates::LOCKED) ? lockStates::UNLOCKED : lockStates::LOCKED;
-              setTargetState(newState, Source::NFC);
+            PeopleManager* const pm = PeopleManager::instance();
+            if (!pm || !pm->authorizeHomeKey(s.endpointId)) {
+              ESP_LOGW(TAG, "Home Key of a blocked person, ignoring.");
+              return;
             }
+            int newState = (m_currentState == lockStates::LOCKED) ? lockStates::UNLOCKED : lockStates::LOCKED;
+            if (m_miscConfig.lockAlwaysUnlock) newState = lockStates::UNLOCKED;
+            else if (m_miscConfig.lockAlwaysLock) newState = lockStates::LOCKED;
+            pm->reportHomeKey(s.endpointId, newState == lockStates::UNLOCKED);
+            setTargetState(newState, Source::NFC);
           }
         } else {
           ESP_LOGE(TAG, "Failed to deserialize HomeKey event: %s", ec.message().c_str());

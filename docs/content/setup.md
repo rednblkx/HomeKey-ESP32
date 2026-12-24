@@ -20,6 +20,9 @@ First things first, let's get the brains of your HomeKey-ESP32 onto your compute
 
     More details on OTA updates can be found in the [Updates Guide](../updates).
 
+> [!CAUTION]
+> These releases do not contain the fingerprint reader and the people page. For those, build the image yourself: see "First setup" in `FINGERPRINT.md` in the repository.
+
 ## 2. Connect Your Hardware
 
 Before flashing, you need to connect your NFC module (PN532, PN7161 or ST25R3916) to your ESP32 development board.
@@ -54,6 +57,9 @@ Default pinout table for ESP32 with PN532 over SPI:
 | GPIO5     | SS        |
 
 #### 2.1.2. PN7161 Module Wiring (SPI Mode)
+
+> [!CAUTION]
+> Olimex ESP32-POE / ESP32-POE-ISO: do not use this table, GPIO18, 19 and 23 belong to Ethernet there. See `FINGERPRINT.md` in the repository for a pin plan.
 
 PN7161 NFC controller communicate over SPI and require two additional control pins: **IRQ** (Interrupt Request) and **VEN** (Enable/Reset).
 

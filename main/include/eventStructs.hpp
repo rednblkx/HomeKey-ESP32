@@ -91,3 +91,17 @@ struct EventNfcStatus {
 struct EventKeypadCode {
     std::string code;
 };
+
+struct EventPersonAccess {
+    std::string person;
+    std::string method;   // "finger" | "tag" | "homekey"
+    std::string label;
+    bool allowed = false;  // credential accepted
+    bool opens = false;    // this access unlocks; an accepted Home Key tap may also lock
+    int64_t time = 0;      // unix time of the access, 0 = the clock was not set
+};
+
+struct EventFingerprint {
+    uint16_t id = 0;     // sensor slot of the matched / enrolled finger
+    uint16_t score = 0;  // match score (0 for enroll / no-match events)
+};

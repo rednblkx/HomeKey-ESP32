@@ -123,6 +123,39 @@ bool MqttManager::begin(std::string deviceID) {
           break;
       }
     });
+    // Who opened the door: published to "<hkTopic>/person" (fingerprint, tag, Home Key).
+    m_people_event = AppEventLoop::subscribe(PEOPLE_EVENT, PERSON_ACCESS, [&](const uint8_t* data, size_t size){
+      if(size == 0 || data == nullptr) return;
+      std::span<const uint8_t> payload(data, size);
+      std::error_code ec;
+      EventPersonAccess e = alpaca::deserialize<EventPersonAccess>(payload, ec);
+      if(ec) { ESP_LOGE(TAG, "Failed to deserialize person event: %s", ec.message().c_str()); return; }
+      std::string json = JsonBuilder::object()
+          .addString("person", e.person)
+          .addString("method", e.method)
+          .addString("label", e.label)
+          .addBool("allowed", e.allowed)
+          .addBool("opens", e.opens)
+          .addNumber("time", static_cast<double>(e.time))
+          .toStringUnformatted();
+      publish(m_mqttConfig.hkTopic + "/person", json);
+    });
+    // Accesses made without a clock, with the time added later. Own topic and no "opens": this is only a log.
+    m_people_log_event = AppEventLoop::subscribe(PEOPLE_EVENT, PERSON_LOG, [&](const uint8_t* data, size_t size){
+      if(size == 0 || data == nullptr) return;
+      std::span<const uint8_t> payload(data, size);
+      std::error_code ec;
+      EventPersonAccess e = alpaca::deserialize<EventPersonAccess>(payload, ec);
+      if(ec) { ESP_LOGE(TAG, "Failed to deserialize person log: %s", ec.message().c_str()); return; }
+      std::string json = JsonBuilder::object()
+          .addString("person", e.person)
+          .addString("method", e.method)
+          .addString("label", e.label)
+          .addBool("allowed", e.allowed)
+          .addNumber("time", static_cast<double>(e.time))
+          .toStringUnformatted();
+      publish(m_mqttConfig.hkTopic + "/person_log", json, 1);
+    });
     this->deviceID = deviceID;
 
     esp_mqtt_client_config_t mqtt_cfg = {};
@@ -152,6 +185,11 @@ bool MqttManager::begin(std::string deviceID) {
     mqtt_cfg.session.last_will.msg_len = 7;
     mqtt_cfg.session.last_will.retain = true;
     mqtt_cfg.session.last_will.qos = 1;
+    // A message sent while the network path is down sits in TCP and arrives when the path is back, and an
+    // "opens" message must not open a door minutes later. The broker drops a client that was silent for
+    // 1.5 x keepalive (MQTT 3.1.2.10) and refuses its late data. That does not help when the broker itself
+    // hangs, therefore the message carries the time and the receiver has to refuse an old one.
+    mqtt_cfg.session.keepalive = 10;
     mqtt_cfg.buffer.size = 512;
     mqtt_cfg.outbox.limit = 2048;
 

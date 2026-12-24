@@ -1,0 +1,68 @@
+# Gehaeuse v3: Intellinet 561266 + Olimex ESP32-POE-ISO + GROW R503 + PN7161 MINI
+# Einheit mm. x = Breite, y = Hoehe an der Wand, z = Tiefe (0 = Wandseite, Deckel vorne).
+units("mm")
+
+# ---- Innenmasse
+WI = 162
+HI = 237
+DI = 38
+W = 4
+F = 3
+LT = 4
+ZT = F + DI
+yb = -HI/2
+yt = HI/2
+px = WI/2 - 4.5
+py = HI/2 - 4.5
+BORE = 25.6
+
+# ---- Switch 140 x 77 x 28, Ports nach unten; links Kabelkanal, rechts Luft
+sx = 5
+sy = yb + 58 + 0.5 + 38.5
+# ---- Olimex 98.15 x 28, RJ45 nach links
+ox = -29
+oyt = sy + 39 + 4 + 30
+# ---- Kopfreihe
+hy = yt - 4 - 27
+ax = 52
+mx = -42
+ym = oyt - 14
+posts = [(px,py,0),(-px,py,0),(px,-py,0),(-px,-py,0),(px,ym,0),(-px,ym+23,0)]
+bosses = [(ox+98.15-95.42, oyt-7.64, 0), (ox+98.15-27.47, oyt-2.56, 0), (ox+98.15-27.47, oyt-25.42, 0)]
+
+# ---- Unterteil
+_out = box(WI+2*W, HI+2*W, ZT, z0=0) | bevel(vertical, 8, segs=8)
+_in = box(WI, HI, DI+10, z0=F) | bevel(vertical, 4, segs=6)
+_post = cyl(4.5, ZT-F-0.2+0.5, z0=F-0.5)   # ends 0.2 mm below the lid
+_boss = cyl(2.6, 5.5, z0=F-0.5)
+_stop = box(12, 3, 10.5, z0=F-0.5)
+_stopv = box(3, 14, 10.5, z0=F-0.5)
+_xiao = box(24.6, 21.4, 4.5, z0=F-0.5) - box(21.6, 18.4, 10, z0=F-1) - box(10, 40, 10, z0=F+1)
+
+base = _out - _in
+ | add(_post, at=posts)
+ | add(_boss, at=bosses)
+ | add(_stop, at=[(sx-64.5, sy-40.5, 0), (sx+64.5, sy-40.5, 0), (sx-50, sy+40.5, 0), (sx+50, sy+40.5, 0)])
+ | add(_stopv, at=[(sx-72, sy-35, 0), (sx+72, sy-35, 0), (sx-72, sy+35, 0), (sx+72, sy+35, 0)])
+ | add(_xiao, at=[(-52, hy, 0)])
+ | cut(cyl(1.3, 20, z0=ZT-17), at=posts)
+ | cut(cyl(0.85, 6, z0=F+1), at=bosses)
+ | cut(cyl(12.75, 30, axis=y), at=[(-28, yb-2, F+19), (28, yb-2, F+19)])
+ | cut(box(16, 30, 2), at=[(-60, yb-2, F+6), (60, yb-2, F+6), (-60, yb-2, F+12), (60, yb-2, F+12)])
+ | cut(cyl(2.25, 20), at=[(-66, yb+22, 0), (66, yb+22, 0), (-20, yt-12, 0), (20, yt-12, 0)])
+
+# ---- Deckel (Aussenseite z = ZT+LT)
+_lip = (box(WI-0.6, HI-0.6, 3.5, z0=ZT-3) | bevel(vertical, 3.7, segs=6)) - (box(WI-4.6, HI-4.6, 10, z0=ZT-5) | bevel(vertical, 2, segs=4))
+_lipc = _lip | cut(cyl(5.2, 3, z0=ZT-3), at=posts)
+ | cut(box(40, 12, 3, z0=ZT-3), at=[(-28, yb, 0), (28, yb, 0)])
+_foot = cyl(4, ZT-F-28-1+0.5, z0=F+28+1)
+_nfc = box(26.4, 27.3, 5.5, z0=ZT-5) - box(23.4, 24.3, 10, z0=ZT-6) - box(12, 40, 3.5, z0=ZT-6)
+lid = box(WI+2*W, HI+2*W, LT, z0=ZT) | bevel(vertical, 8, segs=8)
+ | add(_lipc)
+ | add(_foot, at=[(sx-40, sy+20, 0), (sx+40, sy+20, 0), (sx-40, sy-20, 0), (sx+40, sy-20, 0)])
+ | add(_nfc, at=[(mx, hy, 0)])
+ | cut(cyl(BORE/2, 40, segs=96), at=[(0, hy, ZT)])
+ | cut(box(42, 52, 10, z0=ZT+LT-1.6-10), at=[(ax, hy, 0)])
+ | cut(cyl(1.7, 30), at=[(p[0], p[1], ZT) for p in posts])
+ | cut(cyl(3.3, 4, z0=ZT+LT-2), at=posts)
+ | cut(pipe(14, 12.6, 2, segs=64), at=[(ax, hy, ZT+LT+0.6)])

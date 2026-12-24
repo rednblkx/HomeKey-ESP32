@@ -331,7 +331,7 @@
 						<rect x="3" y="5" width="18" height="14" rx="2"/>
 						<path d="M7 9h.01M11 9h.01M15 9h.01M17 9h.01M7 13h.01M11 13h.01M15 13h.01M17 13h.01M8 17h8" stroke-linecap="round"/>
 					</svg>
-					<span class="text-[10px] sm:text-xs mt-0.5">Keypad</span>
+					<span class="text-[10px] sm:text-xs mt-0.5">Keypad / Finger</span>
 				</button>
 				<button
 					type="button"
@@ -702,6 +702,21 @@
 											<p class="text-xs text-base-content/60">Keypad settings require a device reboot to take effect.</p>
 										</div>
 									</div>
+								</div>
+							{/if}
+
+							<label class="flex items-center justify-between py-2 px-3 bg-base-100 rounded-lg">
+								<span class="text-sm font-medium">Fingerprint Reader (R503)</span>
+								<input type="checkbox" bind:checked={miscConfig.fingerprintEnabled} class="toggle toggle-primary toggle-sm" />
+							</label>
+							{#if miscConfig.fingerprintEnabled}
+								<div class="grid grid-cols-3 gap-2">
+									{#each [['fingerprintTxPin', 'ESP TX Pin'], ['fingerprintRxPin', 'ESP RX Pin'], ['fingerprintEnrollPin', 'Button Pin (255 = none)']] as const as [k, l] (k)}
+										<label class="form-control">
+											<span class="label-text text-xs">{l}</span>
+											<input type="number" min="0" max="255" bind:value={miscConfig[k]} class="input input-sm input-bordered w-full" />
+										</label>
+									{/each}
 								</div>
 							{/if}
 						</div>

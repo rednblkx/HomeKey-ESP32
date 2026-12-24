@@ -220,6 +220,10 @@ namespace espConfig
     uint8_t keypadMinCodeLength = KEYPAD_MIN_CODE_LENGTH;
     uint8_t keypadMaxCodeLength = KEYPAD_MAX_CODE_LENGTH;
     uint8_t keypadMaxCodes = KEYPAD_MAX_CODES;
+    bool fingerprintEnabled = FINGERPRINT_ENABLED;
+    uint8_t fingerprintTxPin = FINGERPRINT_TX_PIN;
+    uint8_t fingerprintRxPin = FINGERPRINT_RX_PIN;
+    uint8_t fingerprintEnrollPin = FINGERPRINT_ENROLL_PIN;
   };
   struct actions_config_t {
     enum colorMap

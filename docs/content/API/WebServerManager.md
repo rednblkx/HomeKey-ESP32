@@ -77,7 +77,8 @@ The server exposes the following categories of endpoints. All are subject to Bas
 ### Configuration Management
 
 *   `GET /config?type=<type>`: Retrieves the current configuration for the specified `type` (`mqtt`, `misc`, `actions`, or `hkinfo`).
-*   `POST /config/save?type=<type>`: Saves a new configuration from the JSON request body for the specified `type`. The server validates the request against the existing schema and triggers necessary application events or a reboot.
+*   `POST /config/save?type=<type>`: Saves a new configuration from the JSON request body for the specified `type`. Requires `Content-Type: application/json`. The server validates the request against the existing schema and triggers necessary application events or a reboot.
+*   All `POST`/`DELETE` routes and the WebSocket refuse requests whose `Origin` header does not match `Host` (pages of other sites). Clients without an `Origin` header, such as curl, are not affected.
 *   `POST /config/clear?type=<type>`: Clears the configuration for the specified `type` and reboots the device.
 *   `GET /eth_get_config`: Retrieves supported Ethernet configurations and presets.
 *   `GET /nfc_get_presets`: Retrieves available NFC GPIO pin presets for different board configurations.
@@ -94,9 +95,9 @@ These endpoints are available when the device is in Access Point configuration m
 ### System Actions
 
 *   `POST /reboot_device`: Reboots the device.
-*   `GET /reset_hk_pair`: Erases all HomeKit pairings and reader data, then reboots.
-*   `GET /reset_wifi_cred`: Erases saved Wi-Fi credentials and reboots.
-*   `GET /start_config_ap`: Stops the web server and puts the device into Wi-Fi Access Point mode for configuration.
+*   `POST /reset_hk_pair`: Erases all HomeKit pairings and reader data, then reboots.
+*   `POST /reset_wifi_cred`: Erases saved Wi-Fi credentials and reboots.
+*   `POST /start_config_ap`: Stops the web server and puts the device into Wi-Fi Access Point mode for configuration.
 
 ### Over-the-Air (OTA) Updates
 

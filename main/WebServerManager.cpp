@@ -10,6 +10,8 @@
 #include "app_events.hpp"
 #include "EthernetDriver.hpp"
 #include "fmt/ranges.h"
+#include "PeopleManager.hpp"
+#include "SameOrigin.hpp"
 #include "WebServerManager.hpp"
 #include "ConfigManager.hpp"
 #include "automation/AutomationRegistry.hpp"
@@ -30,6 +32,7 @@
 #include "eventStructs.hpp"
 #include "freertos/idf_additions.h"
 #include "loggable.hpp"
+#include "lwip/sockets.h"
 #include "portmacro.h"
 #include "sodium/randombytes.h"
 #include <LittleFS.h>
@@ -68,6 +71,64 @@ static inline bool str_ends_with(const char *str, const char *suffix) {
   return lenstr >= lensuf && memcmp(str + lenstr - lensuf, suffix, lensuf) == 0;
 }
 
+// Browsers attach the login to requests from foreign pages too; this type forces a CORS preflight, which fails.
+static bool isJsonRequest(httpd_req_t *req) {
+  char ctype[40] = {0};
+  return httpd_req_get_hdr_value_str(req, "Content-Type", ctype, sizeof(ctype)) == ESP_OK &&
+         std::string_view(ctype).starts_with("application/json");
+}
+
+static bool fromForeignPage(httpd_req_t *req) {
+  char origin[128] = {0}, host[128] = {0};
+  const esp_err_t err = httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin));
+  if (err == ESP_ERR_NOT_FOUND) return false;
+  if (err != ESP_OK || httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK) return true;
+  return !isSameOrigin(origin, host);
+}
+
+/** Wraps handlers that change something: refuses requests started by a page of another site. */
+template <esp_err_t (*Handler)(httpd_req_t *)>
+static esp_err_t sameOriginOnly(httpd_req_t *req) {
+  if (fromForeignPage(req)) {
+    httpd_resp_set_status(req, "403 Forbidden");
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, "{\"success\":false,\"error\":\"Cross-site request refused\"}");
+  }
+  return Handler(req);
+}
+
+/** True for a client in the device's own setup Wi-Fi. The device can be in another network at the same time. */
+static bool fromSetupWifi(httpd_req_t *req) {
+  esp_netif_t *ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+  esp_netif_ip_info_t ip{};
+  if (!ap || esp_netif_get_ip_info(ap, &ip) != ESP_OK || ip.netmask.addr == 0) return false;
+  sockaddr_storage peer{};
+  socklen_t len = sizeof(peer);
+  if (getpeername(httpd_req_to_sockfd(req), reinterpret_cast<sockaddr *>(&peer), &len) != 0) return false;
+  uint32_t addr = 0;
+  if (peer.ss_family == AF_INET) {
+    addr = reinterpret_cast<sockaddr_in *>(&peer)->sin_addr.s_addr;
+#if CONFIG_LWIP_IPV6
+  } else if (peer.ss_family == AF_INET6) {
+    const in6_addr &v6 = reinterpret_cast<sockaddr_in6 *>(&peer)->sin6_addr;
+    if (!IN6_IS_ADDR_V4MAPPED(&v6)) return false;
+    memcpy(&addr, &v6.s6_addr[12], sizeof(addr));
+#endif
+  }
+  return (addr & ip.netmask.addr) == (ip.ip.addr & ip.netmask.addr);
+}
+
+/** The setup page needs no login, so its API is for clients of the setup Wi-Fi only. */
+template <esp_err_t (*Handler)(httpd_req_t *)>
+static esp_err_t setupWifiOnly(httpd_req_t *req) {
+  if (!fromSetupWifi(req)) {
+    httpd_resp_set_status(req, "403 Forbidden");
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, "{\"success\":false,\"error\":\"Only available in the setup Wi-Fi\"}");
+  }
+  return sameOriginOnly<Handler>(req);
+}
+
 inline std::optional<std::string> check_pin_reassignment(uint8_t incoming_pin,
                                                          uint8_t current_pin,
                                                          const std::string& key,
@@ -92,7 +153,7 @@ inline std::optional<std::string> check_pin_reassignment(uint8_t incoming_pin,
         switch (array_index) {
           case 0: role = GPIOAllocator::PinRole::SpiCs;   break; // SS / SDA
           case 1: role = GPIOAllocator::PinRole::SpiSck;  break; // SCK / SCL
-          case 2: role = GPIOAllocator::PinRole::SpiMiso; break;
+          case 2: role = GPIOAllocator::PinRole::SpiMiso; output_capable = false; break;
           case 3: role = GPIOAllocator::PinRole::SpiMosi; break;
         }
       }
@@ -100,6 +161,7 @@ inline std::optional<std::string> check_pin_reassignment(uint8_t incoming_pin,
       consumer = GPIOAllocator::PinConsumer::Nfc;
       ignore_consumer = GPIOAllocator::PinConsumer::Nfc;
       role = GPIOAllocator::PinRole::NfcIrq;
+      output_capable = false;
     } else if (key == "nfcVenPin") {
       consumer = GPIOAllocator::PinConsumer::Nfc;
       ignore_consumer = GPIOAllocator::PinConsumer::Nfc;
@@ -114,6 +176,9 @@ inline std::optional<std::string> check_pin_reassignment(uint8_t incoming_pin,
         case 5: role = GPIOAllocator::PinRole::SpiMiso; break;
         case 6: role = GPIOAllocator::PinRole::SpiMosi; break;
       }
+    } else if (key == "fingerprintRxPin" || key == "fingerprintEnrollPin") {
+      role = GPIOAllocator::PinRole::GpioIn;
+      output_capable = false;
     } else if (key == "controlPin") {
       consumer = GPIOAllocator::PinConsumer::HomeKit;
       role = GPIOAllocator::PinRole::GpioIn;
@@ -269,7 +334,7 @@ void WebServerManager::begin() {
   bool isHttpsActive = !isApMode && shouldEnableHttps();
 
   httpd_ssl_config_t ssl_config = HTTPD_SSL_CONFIG_DEFAULT();
-  ssl_config.httpd.max_uri_handlers = 22;
+  ssl_config.httpd.max_uri_handlers = 26;
   ssl_config.httpd.max_open_sockets = 4;
   ssl_config.httpd.stack_size = 8192;
   ssl_config.httpd.uri_match_fn = httpd_uri_match_wildcard;
@@ -431,6 +496,23 @@ bool WebServerManager::basicAuth(httpd_req_t* req){
   return authReq == m_authDigest;
 }
 
+#ifndef CONFIG_HTTPD_WS_PRE_HANDSHAKE_CB_SUPPORT
+#error "Enable CONFIG_HTTPD_WS_PRE_HANDSHAKE_CB_SUPPORT: without it nobody checks the login of a WebSocket client"
+#endif
+/** Login check for the WebSocket. esp_http_server does not call the URI handler for the handshake request. */
+esp_err_t WebServerManager::ws_pre_handshake_cb(httpd_req_t *req) {
+  WebServerManager *instance = getInstance(req);
+  if (!instance || fromForeignPage(req)) return ESP_FAIL;
+  if (instance->basicAuth(req)) return ESP_OK;
+  // Not every browser sends the login with a WebSocket request, but all send the cookie set with the page.
+  char sessionId[65] = {};
+  size_t sessionIdLen = sizeof(sessionId);
+  if (httpd_req_get_cookie_val(req, "sessionId", sessionId, &sessionIdLen) == ESP_OK &&
+      instance->m_sessionId == sessionId) return ESP_OK;
+  sendAuthFailure(req);
+  return ESP_FAIL;
+}
+
 // ============================================================================
 // Route Setup
 // ============================================================================
@@ -492,28 +574,30 @@ void WebServerManager::setupRoutes() {
 
       // Configuration endpoints
       {"/config", HTTP_GET, handleGetConfig, this},
-      {"/config/clear", HTTP_POST, handleClearConfig, this},
-      {"/config/save", HTTP_POST, handleSaveConfig, this},
+      {"/config/clear", HTTP_POST, sameOriginOnly<handleClearConfig>, this},
+      {"/config/save", HTTP_POST, sameOriginOnly<handleSaveConfig>, this},
       {"/eth_get_config", HTTP_GET, handleGetEthConfig, this},
       {"/automation/schema", HTTP_GET, handleAutomationSchema, this},
       {"/nfc_get_presets", HTTP_GET, handleGetNfcPresets, this},
 
       // Action endpoints
-      {"/reboot_device", HTTP_POST, handleReboot, this},
-      {"/reset_hk_pair", HTTP_GET, handleHKReset, this},
-      {"/reset_wifi_cred", HTTP_GET, handleWifiReset, this},
-      {"/start_config_ap", HTTP_GET, handleStartConfigAP, this},
+      {"/reboot_device", HTTP_POST, sameOriginOnly<handleReboot>, this},
+      {"/people_data", HTTP_GET, handlePeopleGet, this}, // "/people" is the UI page
+      {"/people_data", HTTP_POST, sameOriginOnly<handlePeopleAction>, this},
+      {"/reset_hk_pair", HTTP_POST, sameOriginOnly<handleHKReset>, this},
+      {"/reset_wifi_cred", HTTP_POST, sameOriginOnly<handleWifiReset>, this},
+      {"/start_config_ap", HTTP_POST, sameOriginOnly<handleStartConfigAP>, this},
 
       // WebSocket
       {"/ws", HTTP_GET, handleWebSocket, this, true},
 
       // OTA endpoints
-      {"/ota/*", HTTP_POST, handleOTAUpload, this},
+      {"/ota/*", HTTP_POST, sameOriginOnly<handleOTAUpload>, this},
 
       // Certificate endpoints
-      {"/certificates", HTTP_POST, handleCertificateUpload, this},
+      {"/certificates", HTTP_POST, sameOriginOnly<handleCertificateUpload>, this},
       {"/certificates", HTTP_GET, handleCertificateStatus, this},
-      {"/certificates", HTTP_DELETE, handleCertificateDelete, this},
+      {"/certificates", HTTP_DELETE, sameOriginOnly<handleCertificateDelete>, this},
 
       // Catch-all (must be last)
       {"/*", HTTP_GET, handleRootOrHash, this}};
@@ -526,6 +610,7 @@ void WebServerManager::setupRoutes() {
 #ifdef CONFIG_HTTPD_WS_SUPPORT
     uri.is_websocket = r.is_ws;
     if (r.is_ws) {
+      uri.ws_pre_handshake_cb = ws_pre_handshake_cb;
       uri.ws_post_handshake_cb = ws_post_handshake_cb;
     }
 #endif
@@ -553,12 +638,12 @@ void WebServerManager::setupCaptivePortalRoutes() {
 
   RouteConfig routes[] = {
       // Captive portal API endpoints
-      {"/captive_portal_config", HTTP_GET, handleGetCaptivePortalConfig, this},
-      {"/captive_portal_config", HTTP_POST, handleSaveCaptivePortalConfig, this},
+      {"/captive_portal_config", HTTP_GET, setupWifiOnly<handleGetCaptivePortalConfig>, this},
+      {"/captive_portal_config", HTTP_POST, setupWifiOnly<handleSaveCaptivePortalConfig>, this},
       {"/nfc_get_presets", HTTP_GET, handleGetNfcPresets, this},
       {"/eth_get_config", HTTP_GET, handleGetEthConfig, this},
-      {"/wifi_scan", HTTP_GET, handleWifiScan, this},
-      {"/reboot_device", HTTP_POST, handleReboot, this},
+      {"/wifi_scan", HTTP_GET, setupWifiOnly<handleWifiScan>, this},
+      {"/reboot_device", HTTP_POST, setupWifiOnly<handleReboot>, this},
       // Static files needed for the captive portal UI
       {"/static/*", HTTP_GET, handleStaticFiles, this},
       {"/assets/*", HTTP_GET, handleStaticFiles, this},
@@ -1004,6 +1089,10 @@ esp_err_t WebServerManager::handleSaveConfig(httpd_req_t *req) {
     return ESP_OK;
   }
 
+  if (!isJsonRequest(req)) {
+    return sendJsonError(req, "Content-Type must be application/json", "415 Unsupported Media Type");
+  }
+
   char query[256], type_param[64];
   if (httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK ||
       httpd_query_key_value(query, "type", type_param, sizeof(type_param)) != ESP_OK) {
@@ -1182,6 +1271,26 @@ bool WebServerManager::validateRequest(httpd_req_t *req, cJSON *currentData, cJS
           ? static_cast<uint8_t>(readerTypeItem->valueint)
           : getInstance(req)->m_configManager.getConfig<espConfig::misc_config_t>().nfcReaderType;
 
+  // Turning the fingerprint reader on claims its pins even when their numbers do not change.
+  if (cJSON_IsTrue(cJSON_GetObjectItem(obj, "fingerprintEnabled")) &&
+      !cJSON_IsTrue(cJSON_GetObjectItem(currentData, "fingerprintEnabled"))) {
+    for (const char *key : {"fingerprintTxPin", "fingerprintRxPin", "fingerprintEnrollPin"}) {
+      const cJSON *item = cJSON_GetObjectItem(obj, key);
+      if (!item) item = cJSON_GetObjectItem(currentData, key);
+      if (!cJSON_IsNumber(item) || item->valueint < 0 || item->valueint >= 255) continue;   // range: checked below
+      const uint8_t pin = static_cast<uint8_t>(item->valueint);
+      std::optional<std::string> error;
+      if (!GPIO_IS_VALID_GPIO(pin) || (key == std::string_view("fingerprintTxPin") && !GPIO_IS_VALID_OUTPUT_GPIO(pin)))
+        error = "is not a usable GPIO";
+      else
+        error = check_pin_reassignment(pin, 255, key, -1, overrideStrapping, effectiveReaderType);
+      if (error) {
+        sendJsonError(req, std::to_string(pin) + " for \"" + key + "\" " + *error + ".");
+        return false;
+      }
+    }
+  }
+
   cJSON *it = obj->child;
   while (it) {
     std::string keyStr = it->string;
@@ -1264,9 +1373,21 @@ bool WebServerManager::validateRequest(httpd_req_t *req, cJSON *currentData, cJS
 
       const uint8_t incomingPin = static_cast<uint8_t>(incomingValue->valueint);
 
+      // These are only read, so input-only pins (GPIO34-39 on the ESP32) are fine.
+      const bool inputOnlyOk = keyStr == "nfcIrqPin" || keyStr == "fingerprintRxPin" ||
+                               keyStr == "fingerprintEnrollPin";
+      // The UI sends the whole config: do not let the defaults of a disabled reader block saving
+      // on chips that lack those pins.
+      const cJSON *fpItem = cJSON_GetObjectItem(obj, "fingerprintEnabled");
+      if (!fpItem) fpItem = cJSON_GetObjectItem(currentData, "fingerprintEnabled");
+      if (keyStr.starts_with("fingerprint") && !cJSON_IsTrue(fpItem)) {
+        it = it->next;
+        continue;
+      }
+
       // Fix: Should use || instead of && because output is a strict subset of input.
       if (incomingPin != 255 && (!GPIO_IS_VALID_GPIO(incomingPin) ||
-                                 !GPIO_IS_VALID_OUTPUT_GPIO(incomingPin))) {
+                                 (!inputOnlyOk && !GPIO_IS_VALID_OUTPUT_GPIO(incomingPin)))) {
         std::string msg = std::to_string(incomingPin) +
                           " is not a valid GPIO Pin for \"" + keyStr + "\".";
         sendJsonError(req, msg);
@@ -1413,6 +1534,57 @@ esp_err_t WebServerManager::handleClearConfig(httpd_req_t *req) {
 // ============================================================================
 // Action Handlers
 // ============================================================================
+
+// People (fingers / NFC tags / Home Key grouped by person).
+// Needs web auth with a password of your own: otherwise anybody on the network could read tag UIDs
+// or add a fingerprint = a key to the door.
+static bool peopleUnlocked(const espConfig::misc_config_t &cfg) {
+  return cfg.webAuthEnabled && !cfg.webPassword.empty() && cfg.webPassword != WEB_AUTH_PASSWORD;
+}
+
+esp_err_t WebServerManager::handlePeopleGet(httpd_req_t *req) {
+  WebServerManager *instance = getInstance(req);
+  if (instance && !instance->basicAuth(req)) return sendAuthFailure(req);
+  PeopleManager *pm = PeopleManager::instance();
+  if (!pm) return sendJsonError(req, "Personenverwaltung nicht aktiv", "503 Service Unavailable");
+  const bool canModify = peopleUnlocked(instance->m_configManager.getConfig<espConfig::misc_config_t>());
+  const std::string out = pm->listJson(canModify);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  return httpd_resp_send(req, out.c_str(), out.size());
+}
+
+esp_err_t WebServerManager::handlePeopleAction(httpd_req_t *req) {
+  WebServerManager *instance = getInstance(req);
+  if (instance && !instance->basicAuth(req)) return sendAuthFailure(req);
+  if (!peopleUnlocked(instance->m_configManager.getConfig<espConfig::misc_config_t>())) {
+    return sendJsonError(req, "Nur mit aktiver Web-Anmeldung und eigenem Passwort (System > Security)", "403 Forbidden");
+  }
+  if (!isJsonRequest(req)) {
+    return sendJsonError(req, "Content-Type application/json erwartet", "415 Unsupported Media Type");
+  }
+  PeopleManager *pm = PeopleManager::instance();
+  if (!pm) return sendJsonError(req, "Personenverwaltung nicht aktiv", "503 Service Unavailable");
+  if (req->content_len == 0 || req->content_len > 1024) return sendJsonError(req, "Ungueltige Anfragegroesse", "400 Bad Request");
+  char buf[1025];
+  size_t got = 0;
+  while (got < req->content_len) {
+    int r = httpd_req_recv(req, buf + got, req->content_len - got);
+    if (r <= 0) return sendJsonError(req, "Lesefehler", "400 Bad Request");
+    got += r;
+  }
+  buf[got] = '\0';
+  JsonGuard body(cJSON_Parse(buf));
+  if (!body) return sendJsonError(req, "Kein gueltiges JSON", "400 Bad Request");
+  std::string error;
+  if (!pm->handleAction(body.get(), error)) {
+    return sendJsonError(req, error.empty() ? "Fehlgeschlagen" : error, "400 Bad Request");
+  }
+  const std::string out = pm->listJson(true);
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+  return httpd_resp_send(req, out.c_str(), out.size());
+}
 
 esp_err_t WebServerManager::handleReboot(httpd_req_t *req) {
   WebServerManager *instance = getInstance(req);
@@ -1592,6 +1764,14 @@ struct EthSaveParams {
 
 static constexpr int ETH_IP_WAIT_MS = 3000;
 
+/** Answers an async setup request with "not saved". */
+static void sendSaveFailed(httpd_req_t *req) {
+  httpd_resp_set_status(req, "500 Internal Server Error");
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_sendstr(req, "{\"success\":false,\"error\":\"The settings could not be saved. Please try again.\"}");
+  httpd_req_async_handler_complete(req);
+}
+
 /**
  * @brief Persist the captive-portal submission, start the ethernet driver, and
  *        report whether it came up.
@@ -1614,7 +1794,12 @@ void WebServerManager::captivePortalEthSaveTask(void *pvParameters) {
 
   params->instance->m_configManager.updateFromJson<espConfig::misc_config_t>(
       params->cleaned_body_str);
-  params->instance->m_configManager.saveConfig<espConfig::misc_config_t>();
+  if (!params->instance->m_configManager.saveConfig<espConfig::misc_config_t>()) {
+    sendSaveFailed(params->req);
+    delete params;
+    vTaskDelete(NULL);
+    return;
+  }
 
   EventGroupHandle_t ethEvents = xEventGroupCreate();
   auto gotIpSub = AppEventLoop::subscribe(ETH_APP_EVENT, ETH_GOT_IP,
@@ -1686,7 +1871,12 @@ void WebServerManager::captivePortalSaveTask(void *pvParameters) {
 
     params->instance->m_configManager.updateFromJson<espConfig::misc_config_t>(
         params->cleaned_body_str);
-    params->instance->m_configManager.saveConfig<espConfig::misc_config_t>();
+    if (!params->instance->m_configManager.saveConfig<espConfig::misc_config_t>()) {
+      sendSaveFailed(params->req);
+      delete params;
+      vTaskDelete(NULL);
+      return;
+    }
 
     std::string ipAddr = WiFi.localIP().toString().c_str();
 
@@ -1727,6 +1917,12 @@ esp_err_t WebServerManager::handleSaveCaptivePortalConfig(httpd_req_t *req) {
   if (!instance) {
     httpd_resp_send_500(req);
     return ESP_FAIL;
+  }
+
+  if (!isJsonRequest(req)) {
+    httpd_resp_set_status(req, "415 Unsupported Media Type");
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, "{\"success\":false,\"error\":\"Content-Type must be application/json\"}");
   }
 
   const size_t max_content_size = 2048;
@@ -1787,7 +1983,9 @@ esp_err_t WebServerManager::handleSaveCaptivePortalConfig(httpd_req_t *req) {
   cJSON_DeleteItemFromObject(obj.get(), "wifiPassword");
 
   cJSON *ethEnabledItem = cJSON_GetObjectItem(obj.get(), "ethernetEnabled");
-  bool ethernetEnabled = (ethEnabledItem && cJSON_IsBool(ethEnabledItem) && cJSON_IsTrue(ethEnabledItem));
+  // The page sends changed fields only: without this one the stored setting stands.
+  bool ethernetEnabled = ethEnabledItem ? cJSON_IsTrue(ethEnabledItem)
+      : instance->m_configManager.getConfig<espConfig::misc_config_t>().ethernetEnabled;
 
   if (!ethernetEnabled && !wifiProvided) {
     httpd_resp_set_status(req, "400 Bad Request");
@@ -1809,6 +2007,18 @@ esp_err_t WebServerManager::handleSaveCaptivePortalConfig(httpd_req_t *req) {
           .addString("error", "Invalid WiFi credentials length")
           .toStringUnformatted();
       httpd_resp_send(req, response.c_str(), HTTPD_RESP_USE_STRLEN);
+      return ESP_FAIL;
+    }
+  }
+
+  // WPA2 needs 8 to 63 characters. With any other password the access point would not start any more.
+  cJSON *apPasswordItem = cJSON_GetObjectItem(obj.get(), "accessPointPassword");
+  if (apPasswordItem && cJSON_IsString(apPasswordItem)) {
+    const size_t len = strlen(apPasswordItem->valuestring);
+    if (len < 8 || len > 63) {
+      httpd_resp_set_status(req, "400 Bad Request");
+      httpd_resp_set_type(req, "application/json");
+      httpd_resp_sendstr(req, "{\"success\":false,\"error\":\"The AP password needs 8 to 63 characters\"}");
       return ESP_FAIL;
     }
   }
@@ -2038,12 +2248,7 @@ esp_err_t WebServerManager::handleWebSocket(httpd_req_t *req) {
     return ESP_FAIL;
 
   if (req->method == HTTP_GET) {
-    char sessionId[65] = {};
-    size_t sessionIdLen = sizeof(sessionId);
-    esp_err_t err = httpd_req_get_cookie_val(req, "sessionId", sessionId, &sessionIdLen);
-    if(!instance->basicAuth(req) && (err != ESP_OK || strncmp(sessionId, instance->m_sessionId.c_str(), sessionIdLen) != 0)){
-      return sendAuthFailure(req);
-    }
+    if (const esp_err_t err = ws_pre_handshake_cb(req); err != ESP_OK) return err;
 
     // Handshake check succeeded. Returning ESP_OK completes the handshake.
     // The server will invoke WebServerManager::ws_post_handshake_cb immediately after.

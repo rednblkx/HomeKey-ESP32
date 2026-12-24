@@ -128,6 +128,15 @@
 			</a>
 		</li>
 		<li class="my-1" role="menuitem">
+			<a href={p('/people')} class="text-lg flex items-center" {@attach isActiveLink({ className: 'bg-neutral' })}>
+				<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" class="h-6 w-6 mr-1" aria-hidden="true">
+					<circle cx="8" cy="4.5" r="2.5" />
+					<path d="M3 13.5c0-2.5 2.2-4 5-4s5 1.5 5 4v.5H3z" />
+				</svg>
+				Personen
+			</a>
+		</li>
+		<li class="my-1" role="menuitem">
 			<a href={p('/automations')} class="text-lg flex items-center" {@attach isActiveLink({ className: 'bg-neutral' })}>
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" fill="currentColor" class="h-6 w-6 mr-1" aria-hidden="true">
           <circle cx="8" cy="3.25" r="2" />

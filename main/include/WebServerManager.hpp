@@ -134,6 +134,8 @@ private:
   static esp_err_t handleClearConfig(httpd_req_t *req);
   static esp_err_t handleSaveConfig(httpd_req_t *req);
   static esp_err_t handleReboot(httpd_req_t *req);
+  static esp_err_t handlePeopleGet(httpd_req_t *req);
+  static esp_err_t handlePeopleAction(httpd_req_t *req);
   static esp_err_t handleHKReset(httpd_req_t *req);
   static esp_err_t handleWifiReset(httpd_req_t *req);
   static esp_err_t handleStartConfigAP(httpd_req_t *req);
@@ -181,6 +183,7 @@ private:
                               cJSON *obj);
   static WebServerManager *getInstance(httpd_req_t *req);
   static esp_err_t sendAuthFailure(httpd_req_t *req);
+  static esp_err_t ws_pre_handshake_cb(httpd_req_t *req);
   static esp_err_t ws_post_handshake_cb(httpd_req_t *req);
   static esp_err_t sendJsonError(httpd_req_t *req, const std::string &msg, 
                             const char *status = "400 Bad Request");

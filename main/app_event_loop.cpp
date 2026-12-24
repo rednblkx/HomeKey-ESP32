@@ -52,7 +52,10 @@ esp_err_t publish(esp_event_base_t base, int32_t id, const void* data, size_t si
         std::memcpy(buffer + sizeof(len), data, size);
     }
 
-    return esp_event_post(base, id, buffer, sizeof(len) + size, portMAX_DELAY);
+    const esp_err_t err = esp_event_post(base, id, buffer, sizeof(len) + size, portMAX_DELAY);
+    // A handler that publishes does not wait for room in the queue, so its event can get lost.
+    if (err != ESP_OK) ESP_LOGE(TAG, "Event %s/%ld lost: %s", base, static_cast<long>(id), esp_err_to_name(err));
+    return err;
 }
 
 } // namespace AppEventLoop

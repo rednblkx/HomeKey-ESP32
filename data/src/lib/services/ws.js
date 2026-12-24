@@ -252,7 +252,11 @@ class WSService {
     const delay = this._calculateBackoffDelay();
     console.log(`Scheduling reconnect attempt ${this.reconnectAttempts}/${this.config.maxReconnectAttempts} in ${delay}ms.`);
     this._updateState('reconnecting');
-    this._reconnectTimer = setTimeout(() => {
+    this._reconnectTimer = setTimeout(async () => {
+      const timer = this._reconnectTimer;
+      // After a restart the device has a new session: loading the page renews the cookie.
+      try { await fetch('/', { signal: AbortSignal.timeout(5000) }); } catch {}
+      if (timer !== this._reconnectTimer) return;
       this._reconnectTimer = null;
       this.connect();
     }, delay);

@@ -1,3 +1,14 @@
+menu "Time of day"
+  config HOMEKEY_NTP_SERVER
+    string "Time server"
+    default "pool.ntp.org"
+    help
+      Name or address of an NTP server, for example the router. Without an answer the door still opens,
+      but messages carry no time.
+  config HOMEKEY_TIMEZONE
+    string "Time zone (POSIX TZ string)"
+    default "UTC0"
+endmenu
 menu "Arduino subsystem serial logging"
   config ARDUINO_USE_USB_JTAG
     depends on !IDF_TARGET_ESP32

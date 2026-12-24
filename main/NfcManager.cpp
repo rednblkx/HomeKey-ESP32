@@ -1,4 +1,5 @@
 #include "NfcManager.hpp"
+#include "PeopleManager.hpp"
 #include "ReaderDataManager.hpp"
 #include "ddk/homekey/ProfileFactory.h"
 #include "ddk/session/AuthOutcome.h"
@@ -339,6 +340,8 @@ void NfcManager::pollingTask() {
  * Logs the tag processing duration and releases the reader device state before returning.
  */
 void NfcManager::handleTagPresence(const std::vector<uint8_t>& uid, const std::array<uint8_t,2>& atqa, const uint8_t& sak) {
+    m_touchStart = xTaskGetTickCount();
+    m_touchKnown = false;
     auto startTime = std::chrono::high_resolution_clock::now();
     uint8_t selectAppletCmd[] = { 0x00, 0xA4, 0x04, 0x00, 0x07, 0xA0, 0x00, 0x00, 0x08, 0x58, 0x01, 0x01, 0x00 };
     std::vector<uint8_t> response;
@@ -375,6 +378,21 @@ void NfcManager::handleTagPresence(const std::vector<uint8_t>& uid, const std::a
 }
 
 /**
+ * @brief True when this credential never left the reader for SAME_TOUCH_MS, so one touch counts once.
+ *
+ * The reader is released by force after 10 s and finds a card that still lies there again; a card at the
+ * edge of the field drops out for a moment. The UID of an iPhone changes, hence the endpoint id there.
+ */
+bool NfcManager::sameTouch(const std::vector<uint8_t>& id) {
+    const bool same = !id.empty() && id == m_touchId &&
+                      m_touchStart - m_touchSeen < pdMS_TO_TICKS(SAME_TOUCH_MS);
+    m_touchId = id;
+    m_touchSeen = xTaskGetTickCount();
+    m_touchKnown = true;
+    return same;
+}
+
+/**
  * @brief Block until the active tag leaves the reader's RF field.
  *
  * Spins on `isTagStillPresent()` with a 60 ms delay between checks.  If the
@@ -385,6 +403,7 @@ void NfcManager::waitForTagRemoval() {
     if (!m_reader) return;
     TickType_t start = xTaskGetTickCount();
     while (m_reader->isTagStillPresent()) {
+        if (m_touchKnown) m_touchSeen = xTaskGetTickCount();
         if ((xTaskGetTickCount() - start) * portTICK_PERIOD_MS > 10000) {
             ESP_LOGW(TAG, "Tag removal wait timed out, forcing release.");
             m_reader->releaseTag();
@@ -408,11 +427,27 @@ void NfcManager::waitForTagRemoval() {
  * reset the consumed precomputed session (rebuilt by the polling task).
  */
 void NfcManager::handleHomeKeyAuth(const std::vector<uint8_t>& select_response) {
-    auto publishAuthResult = [](
+    auto publishAuthResult = [this](
         const ddk::AuthOutcome& authResult,
         const std::vector<uint8_t>& readerId
     ) {
-        if (authResult.state != ddk::FlowState::Failed) {
+        PeopleManager* people = PeopleManager::instance();
+        // No registry yet (boot) means no access.
+        auto tap = PeopleManager::HomeKeyTap::Denied;
+        bool repeated = false;
+        if (people && authResult.state != ddk::FlowState::Failed) {
+            repeated = sameTouch(authResult.endpoint->id);
+            tap = people->handleHomeKeyTap(authResult.endpoint->id);
+        }
+        if (tap == PeopleManager::HomeKeyTap::Learned) {
+            ESP_LOGI(TAG, "Home Key learned, not touching the lock.");
+            return;
+        }
+        if (tap == PeopleManager::HomeKeyTap::Allowed && repeated) {
+            ESP_LOGI(TAG, "Same Home Key device still on the reader, ignoring.");
+            return;
+        }
+        if (tap == PeopleManager::HomeKeyTap::Allowed) {
             ESP_LOGI(TAG, "HomeKey authentication successful!");
             EventHKTap s{.status = true, .issuerId = authResult.issuer->id, .endpointId = authResult.endpoint->id, .readerId = readerId };
             std::vector<uint8_t> d;
@@ -422,7 +457,7 @@ void NfcManager::handleHomeKeyAuth(const std::vector<uint8_t>& select_response) 
             alpaca::serialize(event, event_data);
             AppEventLoop::publish(NFC_EVENT, NFC_TAP_EVENT, event_data.data(), event_data.size());
         } else {
-            ESP_LOGW(TAG, "HomeKey authentication failed.");
+            ESP_LOGW(TAG, "HomeKey authentication failed or the device is not assigned to a person.");
             EventHKTap s{.status = false, .issuerId = {}, .endpointId = {}, .readerId = {} };
             std::vector<uint8_t> d;
             alpaca::serialize(s, d);
@@ -483,6 +518,18 @@ void NfcManager::handleHomeKeyAuth(const std::vector<uint8_t>& select_response) 
  * topic.
  */
 void NfcManager::handleGenericTag(const std::vector<uint8_t>& uid, const std::array<uint8_t,2>& atqa, const uint8_t& sak) {
+    bool repeated = false;
+    if (uid.size() == 4 && uid[0] == 0x08) {
+        // A random UID, so a phone whose Home Key did not answer this time: still the same touch.
+        m_touchKnown = m_touchStart - m_touchSeen < pdMS_TO_TICKS(SAME_TOUCH_MS);
+    } else {
+        repeated = sameTouch(uid);
+    }
+    if (PeopleManager* people = PeopleManager::instance(); people && people->learnTag(uid)) return;
+    if (repeated) {
+        ESP_LOGI(TAG, "Same tag still on the reader, ignoring.");
+        return;
+    }
     EventTagTap s{.uid = uid, .atqa = atqa, .sak = sak};
     std::vector<uint8_t> d;
     alpaca::serialize(s, d);

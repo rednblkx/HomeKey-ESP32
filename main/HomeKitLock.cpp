@@ -17,6 +17,7 @@
 #include "ReaderDataManager.hpp"
 #include "AccessCodeManager.hpp"
 #include "KeypadManager.hpp"
+#include "FingerprintManager.hpp"
 #include "esp_mac.h"
 #include "hal/spi_types.h"
 #include "utils.hpp"
@@ -129,6 +130,67 @@ void HomeKitLock::initKeypad() {
     }
 }
 
+/** Requests UNLOCKED the same way an accepted keypad code does. */
+void HomeKitLock::unlockFor(const char* why) {
+    ESP_LOGI(TAG, "Unlocking (%s).", why);
+    EventLockState ls{
+      .currentState = static_cast<uint8_t>(m_lockManager.getTargetState()),
+      .targetState = static_cast<uint8_t>(LockManager::lockStates::UNLOCKED),
+      .source = LockManager::HOMEKIT
+    };
+    std::vector<uint8_t> d;
+    alpaca::serialize(ls, d);
+    AppEventLoop::publish(LOCK_EVENT, LOCK_TARGET_STATE_CHANGED, d.data(), d.size());
+}
+
+/**
+ * @brief Start the fingerprint reader (if enabled) and unlock on a matching finger.
+ *
+ * Matching runs on the sensor. A match is published as FINGERPRINT_MATCHED and then
+ * handled exactly like an accepted keypad code: the lock target state becomes UNLOCKED.
+ */
+void HomeKitLock::initFingerprint() {
+    const auto& miscConfig = m_configManager.getConfig<espConfig::misc_config_t>();
+    // The people registry also serves NFC tags, so it exists even without a fingerprint sensor.
+    m_people = std::make_unique<PeopleManager>();
+    m_people->registerUnlockCallback([this](const std::string& person, const char* method) {
+        unlockFor(method);
+        ESP_LOGI(TAG, "Access by '%s' via %s.", person.c_str(), method);
+    });
+    m_people->begin();
+    if (!miscConfig.fingerprintEnabled) {
+        return;
+    }
+    m_fingerprint = std::make_unique<FingerprintManager>();
+    m_people->bindFingerprint(*m_fingerprint);
+    m_fingerprint_event = AppEventLoop::subscribe(FINGERPRINT_EVENT, FINGERPRINT_MATCHED, [&](const uint8_t* data, size_t size){
+        if(size == 0 || data == nullptr) return;
+        std::span<const uint8_t> payload(data, size);
+        std::error_code ec;
+        EventFingerprint f = alpaca::deserialize<EventFingerprint>(payload, ec);
+        if(ec) { ESP_LOGE(TAG, "Failed to deserialize fingerprint event: %s", ec.message().c_str()); return; }
+        std::string who;
+        if (m_people && !m_people->authorizeFinger(f.id, who)) return;   // person disabled or finger blocked
+        ESP_LOGI(TAG, "Fingerprint %u accepted%s%s.", f.id, who.empty() ? "" : " for ", who.c_str());
+        unlockFor("fingerprint");
+    });
+    m_fingerprint->registerMatchCallback([](uint16_t id, uint16_t score){
+        EventFingerprint f{.id = id, .score = score};
+        std::vector<uint8_t> d;
+        alpaca::serialize(f, d);
+        AppEventLoop::publish(FINGERPRINT_EVENT, FINGERPRINT_MATCHED, d.data(), d.size());
+    });
+    m_fingerprint->registerNoMatchCallback([](){
+        AppEventLoop::publish(FINGERPRINT_EVENT, FINGERPRINT_NO_MATCH, nullptr, 0);
+    });
+    if (!m_fingerprint->begin(miscConfig)) {
+        ESP_LOGE(TAG, "Failed to initialize fingerprint reader.");
+        m_fingerprint.reset();
+        return;
+    }
+    m_people->setFingerprint(m_fingerprint.get());
+}
+
 /**
  * @brief Initializes the Ethernet subsystem according to saved configuration.
  *
@@ -138,7 +200,7 @@ void HomeKitLock::initKeypad() {
  */
 void HomeKitLock::initializeETH() {
   const auto& miscConfig = m_configManager.getConfig<espConfig::misc_config_t>();
-  EthernetDriver::start(miscConfig);
+  EthernetDriver::startAtBoot(miscConfig);
 }
 /**
  * @brief Initialize HomeSpan, expose lock-related accessories/services, and register runtime callbacks.
@@ -153,7 +215,7 @@ void HomeKitLock::begin() {
         std::error_code ec;
         EventLockState s = alpaca::deserialize<EventLockState>(payload, ec);
         if(ec) { ESP_LOGE(TAG, "Failed to deserialize EventLockState event: %s", ec.message().c_str()); return; }
-        ESP_LOGI(TAG, "Received lock state event: %d -> %d", m_lockTargetState->getVal(), s.targetState);
+        ESP_LOGI(TAG, "Received lock state event: target %d", s.targetState);
         updateLockState(s.currentState, s.targetState);
     });
     const auto& miscConfig = m_configManager.getConfig<espConfig::misc_config_t>();
@@ -222,6 +284,9 @@ void HomeKitLock::begin() {
       if(miscConfig.proxBatEnabled) {
           new PhysicalLockBatteryService(*this);
       }
+
+    // Last: a finger or tag that is already present would otherwise unlock before the services exist.
+    initFingerprint();
 
     setupDebugCommands();
     
@@ -362,6 +427,7 @@ void HomeKitLock::setupDebugCommands() {
  * @param targetState The desired/target lock state to set (use HAP lock target state values appropriate for the platform).
  */
 void HomeKitLock::updateLockState(int currentState, int targetState) {
+    if (!m_lockCurrentState || !m_lockTargetState) return;   // HomeKit services not created yet
     if (m_lockCurrentState->getNewVal() != currentState) {
         m_lockCurrentState->setVal(currentState);
     }
