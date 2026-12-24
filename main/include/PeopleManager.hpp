@@ -6,6 +6,7 @@
 #include "cJSON.h"
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <mutex>
 #include <string>
@@ -52,6 +53,10 @@ public:
     /** Publishes an accepted Home Key tap. `opens`: this tap unlocks (it may also lock, a tap toggles). */
     void reportHomeKey(const std::vector<uint8_t>& endpointId, bool opens);
 
+    /** Call regularly. Once the clock is set, reports the accesses made without a clock as PERSON_LOG with
+     *  their real time. Waits up to a minute for `mqttReady`. */
+    void reportUndated(bool mqttReady);
+
     /** Full state for the web UI. `canModify` tells the UI whether write actions are permitted. */
     std::string listJson(bool canModify);
     /** Executes one action from the web UI. Returns true on success; otherwise `error` is set. */
@@ -93,6 +98,12 @@ private:
     std::string m_learn_label;
     int64_t m_learn_until = 0;
     std::string m_learn_result;
+
+    struct Undated { std::string person, method, label; bool allowed; int64_t at; };   // at: esp_timer time
+    static constexpr size_t MAX_UNDATED = 32;
+    std::mutex m_undated_mx;
+    std::deque<Undated> m_undated;
+    int64_t m_undated_wait = 0;
 
     AppEventLoop::SubscriptionHandle m_nfc_sub;
     static std::atomic<PeopleManager*> s_instance;

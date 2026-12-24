@@ -51,6 +51,7 @@ enum {
 ESP_EVENT_DECLARE_BASE(PEOPLE_EVENT);
 enum {
     PERSON_ACCESS,
+    PERSON_LOG,      // EventPersonAccess with the time added later, never opens anything
 };
 
 ESP_EVENT_DECLARE_BASE(FINGERPRINT_EVENT);

@@ -128,6 +128,8 @@ bool Pn7160Reader::init() {
         stop();
         return false;
     }
+    // stop() only waits for a task that reported in, so let it do that first.
+    for (int i = 0; i < 100 && !m_nci->is_task_running(); ++i) vTaskDelay(pdMS_TO_TICKS(10));
 
     ESP_LOGI(TAG, "PN7160 reader initialized.");
     return true;
@@ -136,6 +138,10 @@ bool Pn7160Reader::init() {
 void Pn7160Reader::stop() {
     if (m_nci) {
         m_nci->stop();
+        // The driver gives up after 500 ms, but its task sleeps 1 s after an error. Freeing the object
+        // earlier would leave the task running on freed memory.
+        for (int i = 0; i < 300 && m_nci->is_task_running(); ++i) vTaskDelay(pdMS_TO_TICKS(10));
+        if (m_nci->is_task_running()) ESP_LOGE(TAG, "The PN7160 task did not stop.");
     }
     m_nci.reset();
     if (m_transport) {
@@ -164,13 +170,29 @@ bool Pn7160Reader::beginDiscovery() {
         1,                         // every discovery period
     };
 
+    // NXP RN00185: polling may silently stay off when it starts within 25 ms after the change to IDLE.
+    vTaskDelay(pdMS_TO_TICKS(40));
+    m_hostSelect = false;
     esp_err_t ret = m_nci->rf_start_discovery(discoveryConfig);
-    if (ret != nci::STATUS_OK) {
+    m_discoveryFailed = ret != nci::STATUS_OK;   // healthCheck() then asks for a full restart
+    if (m_discoveryFailed) {
         ESP_LOGE(TAG, "rf_start_discovery failed: 0x%X", ret);
         return false;
     }
     ESP_LOGI(TAG, "RF discovery started.");
     return true;
+}
+
+/** Several cards at once: the chip waits for a choice and reads nothing else until discovery starts again. */
+void Pn7160Reader::restartDiscovery() {
+    if (!m_severalLogged) ESP_LOGW(TAG, "More than one card on the reader, please present only one.");
+    m_severalLogged = true;
+    if (auto ret = m_nci->rf_stop_discovery(); ret != nci::STATUS_OK) {
+        ESP_LOGE(TAG, "Failed to stop discovery (NCI Status=0x%02X)", ret);
+        m_discoveryFailed = true;
+        return;
+    }
+    (void)beginDiscovery();
 }
 
 bool Pn7160Reader::pollForTag(std::vector<uint8_t>& uid,
@@ -181,6 +203,7 @@ bool Pn7160Reader::pollForTag(std::vector<uint8_t>& uid,
     NciEvent event;
     esp_err_t ret = m_nci->get_event(event, timeoutMs);
     if (ret == ESP_ERR_TIMEOUT) {
+        if (m_hostSelect) restartDiscovery();   // the last notification got lost
         return false;
     }
     if (ret != ESP_OK) {
@@ -189,6 +212,8 @@ bool Pn7160Reader::pollForTag(std::vector<uint8_t>& uid,
     }
     switch (event.type) {
         case NciEventType::RF_INTF_ACTIVATED: {
+            m_hostSelect = false;
+            m_severalLogged = false;
             const NciMessage& msg = event.msg;
             const uint8_t* p = msg.get_payload_ptr();
             uint8_t plen = msg.get_len();
@@ -216,16 +241,6 @@ bool Pn7160Reader::pollForTag(std::vector<uint8_t>& uid,
                 ESP_LOG_BUFFER_HEXDUMP(TAG, p, plen, ESP_LOG_WARN);
                 return false;
             }
-            if(p[1] != nci::INTF_ISODEP){
-                if((xTaskGetTickCount() - m_lastActivation) < pdMS_TO_TICKS(kActivationCooldownWindowMs)){
-                    ESP_LOGD(TAG, "Tag activated within cooldown window, ignoring!");
-                    m_lastActivation = xTaskGetTickCount();
-                    releaseTag();
-                    return false;
-                }
-                m_lastActivation = xTaskGetTickCount();
-            }
-
             uint8_t tlen = p[6];
             if (plen < 7 + tlen) {
                 ESP_LOGW(TAG, "RF_INTF_ACTIVATED tlen=%u exceeds payload (%u).", tlen, plen);
@@ -284,6 +299,20 @@ bool Pn7160Reader::pollForTag(std::vector<uint8_t>& uid,
                 }
             }
 
+            // Such a tag is released at once and found again and again while it lies on the reader. Only the
+            // same tag is ignored, the next person's must work right away.
+            if (p[1] != nci::INTF_ISODEP) {
+                const TickType_t now = xTaskGetTickCount();
+                const bool same = uid == m_lastUid && now - m_lastActivation < pdMS_TO_TICKS(kActivationCooldownWindowMs);
+                m_lastActivation = now;
+                m_lastUid = uid;
+                if (same) {
+                    ESP_LOGD(TAG, "Tag activated within cooldown window, ignoring!");
+                    releaseTag();
+                    return false;
+                }
+            }
+
             uint8_t protocol = p[2];
             m_currentProtocol = protocol;
 
@@ -296,6 +325,9 @@ bool Pn7160Reader::pollForTag(std::vector<uint8_t>& uid,
             if (event.msg.size() < 7) {
                 ESP_LOGW(TAG, "RF_DISCOVER payload too short (%zu)", event.msg.size());
             }
+            // Last byte 2 = more notifications follow, 0 or 1 = this was the last one.
+            m_hostSelect = true;
+            if (event.msg.size() < 4 || event.msg.data()[event.msg.size() - 1] != 2) restartDiscovery();
             break;
         }
 
@@ -366,7 +398,7 @@ bool Pn7160Reader::healthCheck() {
         m_connected = false;
         return false;
     }
-    if (!m_nci->is_initialized()) {
+    if (m_discoveryFailed || !m_nci->is_initialized()) {
         m_connected = false;
         m_fwMajor = 0;
         m_fwMinor = 0;

@@ -32,6 +32,7 @@
 #include "eventStructs.hpp"
 #include "freertos/idf_additions.h"
 #include "loggable.hpp"
+#include "lwip/sockets.h"
 #include "portmacro.h"
 #include "sodium/randombytes.h"
 #include <LittleFS.h>
@@ -94,6 +95,38 @@ static esp_err_t sameOriginOnly(httpd_req_t *req) {
     return httpd_resp_sendstr(req, "{\"success\":false,\"error\":\"Cross-site request refused\"}");
   }
   return Handler(req);
+}
+
+/** True for a client in the device's own setup Wi-Fi. The device can be in another network at the same time. */
+static bool fromSetupWifi(httpd_req_t *req) {
+  esp_netif_t *ap = esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
+  esp_netif_ip_info_t ip{};
+  if (!ap || esp_netif_get_ip_info(ap, &ip) != ESP_OK || ip.netmask.addr == 0) return false;
+  sockaddr_storage peer{};
+  socklen_t len = sizeof(peer);
+  if (getpeername(httpd_req_to_sockfd(req), reinterpret_cast<sockaddr *>(&peer), &len) != 0) return false;
+  uint32_t addr = 0;
+  if (peer.ss_family == AF_INET) {
+    addr = reinterpret_cast<sockaddr_in *>(&peer)->sin_addr.s_addr;
+#if CONFIG_LWIP_IPV6
+  } else if (peer.ss_family == AF_INET6) {
+    const in6_addr &v6 = reinterpret_cast<sockaddr_in6 *>(&peer)->sin6_addr;
+    if (!IN6_IS_ADDR_V4MAPPED(&v6)) return false;
+    memcpy(&addr, &v6.s6_addr[12], sizeof(addr));
+#endif
+  }
+  return (addr & ip.netmask.addr) == (ip.ip.addr & ip.netmask.addr);
+}
+
+/** The setup page needs no login, so its API is for clients of the setup Wi-Fi only. */
+template <esp_err_t (*Handler)(httpd_req_t *)>
+static esp_err_t setupWifiOnly(httpd_req_t *req) {
+  if (!fromSetupWifi(req)) {
+    httpd_resp_set_status(req, "403 Forbidden");
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, "{\"success\":false,\"error\":\"Only available in the setup Wi-Fi\"}");
+  }
+  return sameOriginOnly<Handler>(req);
 }
 
 inline std::optional<std::string> check_pin_reassignment(uint8_t incoming_pin,
@@ -605,12 +638,12 @@ void WebServerManager::setupCaptivePortalRoutes() {
 
   RouteConfig routes[] = {
       // Captive portal API endpoints
-      {"/captive_portal_config", HTTP_GET, handleGetCaptivePortalConfig, this},
-      {"/captive_portal_config", HTTP_POST, handleSaveCaptivePortalConfig, this},
+      {"/captive_portal_config", HTTP_GET, setupWifiOnly<handleGetCaptivePortalConfig>, this},
+      {"/captive_portal_config", HTTP_POST, setupWifiOnly<handleSaveCaptivePortalConfig>, this},
       {"/nfc_get_presets", HTTP_GET, handleGetNfcPresets, this},
       {"/eth_get_config", HTTP_GET, handleGetEthConfig, this},
-      {"/wifi_scan", HTTP_GET, handleWifiScan, this},
-      {"/reboot_device", HTTP_POST, handleReboot, this},
+      {"/wifi_scan", HTTP_GET, setupWifiOnly<handleWifiScan>, this},
+      {"/reboot_device", HTTP_POST, setupWifiOnly<handleReboot>, this},
       // Static files needed for the captive portal UI
       {"/static/*", HTTP_GET, handleStaticFiles, this},
       {"/assets/*", HTTP_GET, handleStaticFiles, this},
@@ -1731,6 +1764,14 @@ struct EthSaveParams {
 
 static constexpr int ETH_IP_WAIT_MS = 3000;
 
+/** Answers an async setup request with "not saved". */
+static void sendSaveFailed(httpd_req_t *req) {
+  httpd_resp_set_status(req, "500 Internal Server Error");
+  httpd_resp_set_type(req, "application/json");
+  httpd_resp_sendstr(req, "{\"success\":false,\"error\":\"The settings could not be saved. Please try again.\"}");
+  httpd_req_async_handler_complete(req);
+}
+
 /**
  * @brief Persist the captive-portal submission, start the ethernet driver, and
  *        report whether it came up.
@@ -1753,7 +1794,12 @@ void WebServerManager::captivePortalEthSaveTask(void *pvParameters) {
 
   params->instance->m_configManager.updateFromJson<espConfig::misc_config_t>(
       params->cleaned_body_str);
-  params->instance->m_configManager.saveConfig<espConfig::misc_config_t>();
+  if (!params->instance->m_configManager.saveConfig<espConfig::misc_config_t>()) {
+    sendSaveFailed(params->req);
+    delete params;
+    vTaskDelete(NULL);
+    return;
+  }
 
   EventGroupHandle_t ethEvents = xEventGroupCreate();
   auto gotIpSub = AppEventLoop::subscribe(ETH_APP_EVENT, ETH_GOT_IP,
@@ -1825,7 +1871,12 @@ void WebServerManager::captivePortalSaveTask(void *pvParameters) {
 
     params->instance->m_configManager.updateFromJson<espConfig::misc_config_t>(
         params->cleaned_body_str);
-    params->instance->m_configManager.saveConfig<espConfig::misc_config_t>();
+    if (!params->instance->m_configManager.saveConfig<espConfig::misc_config_t>()) {
+      sendSaveFailed(params->req);
+      delete params;
+      vTaskDelete(NULL);
+      return;
+    }
 
     std::string ipAddr = WiFi.localIP().toString().c_str();
 
@@ -1866,6 +1917,12 @@ esp_err_t WebServerManager::handleSaveCaptivePortalConfig(httpd_req_t *req) {
   if (!instance) {
     httpd_resp_send_500(req);
     return ESP_FAIL;
+  }
+
+  if (!isJsonRequest(req)) {
+    httpd_resp_set_status(req, "415 Unsupported Media Type");
+    httpd_resp_set_type(req, "application/json");
+    return httpd_resp_sendstr(req, "{\"success\":false,\"error\":\"Content-Type must be application/json\"}");
   }
 
   const size_t max_content_size = 2048;

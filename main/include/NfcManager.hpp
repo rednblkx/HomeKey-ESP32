@@ -62,6 +62,7 @@ private:
     void handleHomeKeyAuth(const std::vector<uint8_t>& select_response);
     void handleGenericTag(const std::vector<uint8_t>& uid, const std::array<uint8_t,2>& atqa, const uint8_t& sak);
     void waitForTagRemoval();
+    bool sameTouch(const std::vector<uint8_t>& id);
 
     // --- Member Variables ---
     const std::array<uint8_t, 4> &nfcGpioPins;
@@ -84,6 +85,13 @@ private:
     std::array<uint8_t, 18> m_ecpData;
 
     ddk::Flow authFlow = ddk::Flow::Fast;
+
+    // Last credential on the reader (polling task only).
+    static constexpr uint32_t SAME_TOUCH_MS = 1500;
+    std::vector<uint8_t> m_touchId;
+    TickType_t m_touchStart = 0;   // when the current card was detected
+    TickType_t m_touchSeen = 0;    // when m_touchId was last present
+    bool m_touchKnown = false;     // the current card is m_touchId
 
     static const char* TAG;
     AppEventLoop::SubscriptionHandle m_hk_event;

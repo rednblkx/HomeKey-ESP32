@@ -6,6 +6,9 @@
 #include <esp_event.h>
 #include "dns_server.h"
 #include "HomeKitLock.hpp"
+#include "EthernetDriver.hpp"
+#include "esp_system.h"
+#include "esp_timer.h"
 #include "LockManager.hpp"
 #include "NfcManager.hpp"
 #include "ConfigManager.hpp"
@@ -21,6 +24,9 @@
 #include "loggable.hpp"
 #include "loggable_espidf.hpp"
 #include "WebSocketLogSinker.h"
+#include "esp_netif_sntp.h"
+#include "WallClock.hpp"
+#include "PeopleManager.hpp"
 #include "lwip/inet.h"
 #include "nvs_flash.h"
 
@@ -65,8 +71,22 @@ static void start_captive_portal(void)
     ESP_LOGI("Main", "DNS server started for captive portal");
 }
 
+static void startClock() {
+  static bool started = false;
+  if (started) return;
+  setenv("TZ", CONFIG_HOMEKEY_TIMEZONE, 1);
+  tzset();
+  esp_sntp_config_t config = ESP_NETIF_SNTP_DEFAULT_CONFIG(CONFIG_HOMEKEY_NTP_SERVER);
+  config.wait_for_sync = false;
+  config.sync_cb = [](struct timeval*) { wallclock::synced(); };
+  const esp_err_t err = esp_netif_sntp_init(&config);
+  started = err == ESP_OK;
+  if (!started) ESP_LOGE("Main", "The clock did not start: %s", esp_err_to_name(err));
+}
+
 std::function<void(int)> lambda = [](int status) {
   if (status == 1) {
+    startClock();
     char identifier[18];
     sprintf(identifier, "%.2s%.2s%.2s%.2s%.2s%.2s", HAPClient::accessory.ID, HAPClient::accessory.ID + 3, HAPClient::accessory.ID + 6, HAPClient::accessory.ID + 9, HAPClient::accessory.ID + 12, HAPClient::accessory.ID + 15);
     mqttManager->begin(std::string(identifier));
@@ -83,8 +103,18 @@ std::function<void(int)> lambda = [](int status) {
     WiFi.softAP(macStr.c_str(), misc.accessPointPassword.c_str(), 11, false, 2, false, WIFI_AUTH_WPA2_WPA3_PSK, WIFI_CIPHER_TYPE_AES_CMAC128); 
     start_captive_portal();
     webServerManager.begin();
+    // Do not stay offline and open for setup for good. Nobody on this Wi-Fi for 5 minutes, or 30 minutes
+    // in any case, and the device starts again. Without a stored network this Wi-Fi then just comes back.
+    int64_t lastUsed = esp_timer_get_time();
+    const int64_t opened = lastUsed;
     while(true){
       vTaskDelay(pdMS_TO_TICKS(100));
+      const int64_t now = esp_timer_get_time();
+      if (WiFi.softAPgetStationNum() > 0) lastUsed = now;
+      if (now - lastUsed > 5 * 60 * 1000000LL || now - opened > 30 * 60 * 1000000LL) {
+        ESP_LOGW("Main", "The setup Wi-Fi closes, restarting.");
+        esp_restart();
+      }
     }
   }
 };
@@ -235,5 +265,15 @@ void setup() {
 void loop() {
   if(pollHS)
     homeSpan.poll();
+  if (PeopleManager* people = PeopleManager::instance())
+    people->reportUndated(mqttManager && mqttManager->isConnected());
+  // Ethernet did not start and the stored Wi-Fi is not there either: only a restart tries Ethernet again.
+  static int64_t lastOnline = 0;
+  const int64_t now = esp_timer_get_time();
+  if (!EthernetDriver::failedAtBoot() || WiFi.isConnected()) lastOnline = now;
+  if (now - lastOnline > 5 * 60 * 1000000LL) {
+    ESP_LOGW("Main", "No network for 5 minutes, restarting to try Ethernet again.");
+    esp_restart();
+  }
   vTaskDelay(pdMS_TO_TICKS(50));
 }

@@ -6,6 +6,7 @@
 #include "driver/uart.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "soc/soc_caps.h"
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -89,7 +90,11 @@ public:
 
 private:
     static constexpr const char* TAG = "FingerprintManager";
+#if SOC_UART_HP_NUM > 2
     static constexpr uart_port_t UART = UART_NUM_2;
+#else
+    static constexpr uart_port_t UART = UART_NUM_1;    // ESP32-C3 and C6 have no third UART
+#endif
     static constexpr int BAUD = 57600;
     static constexpr uint16_t CAPACITY = 200;          // R503 library size
     static constexpr uint8_t FP_MAX_FAILURES = 5;

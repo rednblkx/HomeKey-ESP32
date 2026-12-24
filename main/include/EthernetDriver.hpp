@@ -13,4 +13,8 @@
  */
 namespace EthernetDriver {
 bool start(const espConfig::misc_config_t& config);
+/** Normal boot: restarts the device up to twice when enabled Ethernet does not start. */
+void startAtBoot(const espConfig::misc_config_t& config);
+/** Ethernet is enabled but did not start at boot, so the device is offline and shows the setup Wi-Fi. */
+bool failedAtBoot();
 } // namespace EthernetDriver

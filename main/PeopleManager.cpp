@@ -1,4 +1,5 @@
 #include "PeopleManager.hpp"
+#include "WallClock.hpp"
 #include "JsonGuard.hpp"
 #include "app_events.hpp"
 #include "eventStructs.hpp"
@@ -379,10 +380,40 @@ void PeopleManager::onNfcTap(const uint8_t* data, size_t size) {
 }
 
 void PeopleManager::publishAccess(const std::string& person, const char* method, const std::string& label, bool allowed, bool opens) {
-    EventPersonAccess e{.person = person, .method = method, .label = label, .allowed = allowed, .opens = opens};
+    EventPersonAccess e{.person = person, .method = method, .label = label, .allowed = allowed, .opens = opens, .time = wallclock::now()};
     std::vector<uint8_t> d;
     alpaca::serialize(e, d);
     AppEventLoop::publish(PEOPLE_EVENT, PERSON_ACCESS, d.data(), d.size());
+    if (e.time != 0) return;
+    std::lock_guard<std::mutex> lock(m_undated_mx);
+    if (m_undated.size() >= MAX_UNDATED) m_undated.pop_front();
+    m_undated.push_back({person, method, label, allowed, esp_timer_get_time()});
+}
+
+void PeopleManager::reportUndated(bool mqttReady) {
+    std::deque<Undated> list;
+    const int64_t wall = wallclock::now(), up = esp_timer_get_time();
+    {
+        std::lock_guard<std::mutex> lock(m_undated_mx);
+        if (m_undated.empty() || wall == 0) { m_undated_wait = 0; return; }
+        if (m_undated_wait == 0) m_undated_wait = up;
+        if (!mqttReady && up - m_undated_wait < 60LL * 1000 * 1000) return;
+        m_undated_wait = 0;
+        list.swap(m_undated);
+    }
+    for (const Undated& u : list) {
+        const time_t t = static_cast<time_t>(wall - (up - u.at) / 1000000);
+        struct tm parts {};
+        localtime_r(&t, &parts);
+        char text[24];
+        strftime(text, sizeof(text), "%Y-%m-%d %H:%M:%S", &parts);
+        ESP_LOGI(TAG, "Time added later: %s, %s (%s, %s) was %s.", text, u.person.c_str(), u.method.c_str(),
+                 u.label.c_str(), u.allowed ? "accepted" : "refused");
+        EventPersonAccess e{.person = u.person, .method = u.method, .label = u.label, .allowed = u.allowed, .opens = false, .time = t};
+        std::vector<uint8_t> d;
+        alpaca::serialize(e, d);
+        AppEventLoop::publish(PEOPLE_EVENT, PERSON_LOG, d.data(), d.size());
+    }
 }
 
 // ---------------------------------------------------------------- web API

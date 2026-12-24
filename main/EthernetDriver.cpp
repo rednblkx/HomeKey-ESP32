@@ -1,3 +1,6 @@
+#include "BootRetry.hpp"
+#include "esp_attr.h"
+#include "esp_system.h"
 #include "EthernetDriver.hpp"
 
 #include <string>
@@ -255,5 +258,25 @@ bool start(const espConfig::misc_config_t& config) {
   s_bringUpFailed = false;
   return true;
 }
+
+static RTC_NOINIT_ATTR BootRetry s_bootRetry;
+static bool s_failedAtBoot = false;
+
+void startAtBoot(const espConfig::misc_config_t& config) {
+  if (start(config)) {
+    s_bootRetry.succeeded();
+    return;
+  }
+  if (!config.ethernetEnabled) return;
+  if (s_bootRetry.failed()) {
+    ESP_LOGE(TAG, "Ethernet did not start, restarting to try again.");
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    esp_restart();
+  }
+  ESP_LOGE(TAG, "Ethernet did not start several times. The setup Wi-Fi opens so the settings can be corrected.");
+  s_failedAtBoot = true;
+}
+
+bool failedAtBoot() { return s_failedAtBoot; }
 
 } // namespace EthernetDriver

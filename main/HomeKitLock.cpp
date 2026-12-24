@@ -200,7 +200,7 @@ void HomeKitLock::initFingerprint() {
  */
 void HomeKitLock::initializeETH() {
   const auto& miscConfig = m_configManager.getConfig<espConfig::misc_config_t>();
-  EthernetDriver::start(miscConfig);
+  EthernetDriver::startAtBoot(miscConfig);
 }
 /**
  * @brief Initialize HomeSpan, expose lock-related accessories/services, and register runtime callbacks.

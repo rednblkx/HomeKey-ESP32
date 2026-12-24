@@ -65,9 +65,15 @@ private:
     uint8_t m_fwMinor = 0;
     uint8_t m_currentProtocol = 0;    // RF protocol of the active tag (nci::PROT_*)
     TickType_t m_lastActivation = 0;
+    std::vector<uint8_t> m_lastUid;
+    bool m_hostSelect = false;        // the chip reported several cards and waits
+    bool m_severalLogged = false;
+    bool m_discoveryFailed = false;
+
+    void restartDiscovery();
 
     static constexpr uint32_t kPresenceCheckIntervalMs = 500;
-    static constexpr uint32_t kActivationCooldownWindowMs = 300;
+    static constexpr uint32_t kActivationCooldownWindowMs = 1500;
     static constexpr uint32_t kHealthCheckIntervalMs = 10000;
 
     static constexpr const char* TAG = "Pn7160Reader";

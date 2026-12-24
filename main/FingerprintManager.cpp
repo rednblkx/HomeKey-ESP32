@@ -293,7 +293,12 @@ bool FingerprintManager::enroll(bool via_button) {
     if (ok) {
         // Refuse to enroll the same finger twice.
         uint16_t dup_id = 0, score = 0;
-        if (search(1, dup_id, score) == grow::CONF_OK) {
+        const uint8_t c = search(1, dup_id, score);
+        if (c != grow::CONF_OK && c != grow::CONF_NOT_FOUND && c != grow::CONF_NO_MATCH) {
+            ESP_LOGW(TAG, "Enroll: no answer whether the finger is already stored (0x%02X).", c);
+            fail = "Sensor konnte nicht nach dem Finger suchen, bitte wiederholen";
+            ok = false;
+        } else if (c == grow::CONF_OK) {
             ESP_LOGW(TAG, "Enroll: finger is already stored as slot %u.", dup_id);
             fail = "Dieser Finger ist schon gespeichert";
             m_resting = dup_id;   // enrolling must not open the door when the finger stays on
@@ -447,6 +452,13 @@ void FingerprintManager::handle_enroll_button() {
     if (!m_enroll_pin || m_enroll_pin.get_level()) return;
     sleep_ms(50);  // debounce
     if (m_enroll_pin.get_level()) return;
+    // Busy from the press on: an enrolment from the web UI must not start in between and get mixed up.
+    bool mine;
+    {
+        std::lock_guard<std::mutex> lock(m_mx);
+        mine = !m_busy && m_cmd == Cmd::None;
+        if (mine) m_busy = true;
+    }
     const int64_t t0 = now_ms();
     bool wiped = false;
     while (m_running && !m_enroll_pin.get_level()) {
@@ -456,9 +468,12 @@ void FingerprintManager::handle_enroll_button() {
         }
         sleep_ms(50);
     }
-    if (!wiped) {
-        { std::lock_guard<std::mutex> lock(m_mx); m_busy = true; }
-        enroll(true);
+    if (!mine) return;       // the web UI was first, its command runs next
+    if (!wiped && m_running) {
+        enroll(true);        // clears m_busy
+    } else {
+        std::lock_guard<std::mutex> lock(m_mx);
+        m_busy = false;
     }
 }
 
